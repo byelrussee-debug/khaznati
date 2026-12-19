@@ -57,6 +57,8 @@ const ICONS = {
   share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
   calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
   copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>',
   eraser: '<path d="M20 20H7L3 16l10-10 7 7-6 6"/><line x1="6" y1="11" x2="13" y2="18"/>',
 };
 const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -66,13 +68,16 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('khaznati', 1);
-      r.onupgradeneeded = () => {
+      const r = indexedDB.open('khaznati', 2);
+      r.onupgradeneeded = e => {
         const d = r.result;
-        d.createObjectStore('topics', { keyPath: 'id' });
-        d.createObjectStore('posts', { keyPath: 'id' }).createIndex('topicId', 'topicId');
-        d.createObjectStore('blobs', { keyPath: 'id' });
-        d.createObjectStore('meta', { keyPath: 'key' });
+        if (e.oldVersion < 1) {
+          d.createObjectStore('topics', { keyPath: 'id' });
+          d.createObjectStore('posts', { keyPath: 'id' }).createIndex('topicId', 'topicId');
+          d.createObjectStore('blobs', { keyPath: 'id' });
+          d.createObjectStore('meta', { keyPath: 'key' });
+        }
+        if (e.oldVersion < 2) d.createObjectStore('chunks', { keyPath: 'k' });
       };
       r.onsuccess = () => { this.db = r.result; res(); };
       r.onerror = () => rej(r.error);
@@ -101,15 +106,15 @@ const urls = new Map();
 async function blobUrl(id) {
   if (!id) return '';
   if (urls.has(id)) return urls.get(id);
-  const r = await DB.get('blobs', id);
-  if (!r) return '';
-  const u = URL.createObjectURL(r.blob); urls.set(id, u); return u;
+  const b = await Store.getBlob(id).catch(() => null);
+  if (!b) return '';
+  const u = URL.createObjectURL(b); urls.set(id, u); return u;
 }
 function releaseUrls() { for (const u of urls.values()) URL.revokeObjectURL(u); urls.clear(); }
 function hydrate(root = document) {
   $$('[data-blob]', root).forEach(async el => {
     if (el.dataset.done) return; el.dataset.done = '1';
-    const u = await blobUrl(el.dataset.blob); if (!u) return;
+    const u = (await blobUrl(el.dataset.blob)) || (el.dataset.fb ? await blobUrl(el.dataset.fb) : ''); if (!u) return;
     if (el.tagName === 'IMG' || el.tagName === 'VIDEO') el.src = u; else el.style.backgroundImage = `url("${u}")`;
   });
 }
@@ -147,35 +152,54 @@ async function hashPin(pin, saltB64) {
   return b64(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 200000, hash: 'SHA-256' }, k, 256));
 }
 async function showLock() {
-  const pin = await getMeta('pin'); const first = !pin;
+  Vault.lock();
+  if (!S.dirty) { releaseUrls(); app.innerHTML = ''; $$('.viewer, dialog, .preview, .sheet-ov').forEach(x => x.remove()); }
+  const vault = await getMeta('vault'), legacy = !vault && await getMeta('pin'), first = !vault && !legacy;
   S.unlocked = false; document.body.classList.add('locked');
   const L = $('#lock'); L.hidden = false;
   L.innerHTML = `<div class="lock-box"><div class="logo">${ic('lock')}</div><h1>خزنتي</h1>
-    <p>${first ? 'أول مرة؟ اختر رمز دخول واحفظه زين. ما فيه طريقة لاسترجاعه.' : 'أدخل رمز الدخول'}</p>
+    <p>${first ? 'اختر كلمة سر قوية. هي مفتاح تشفير كل بياناتك، وما فيه أي طريقة لاسترجاعها لو نسيتها.'
+      : legacy ? 'تحديث جديد: بنشفّر بياناتك الحين. أدخل رمزك الحالي.' : 'أدخل كلمة السر'}</p>
     <form id="lockForm">
-      <input id="pin1" type="password" autocomplete="${first ? 'new-password' : 'current-password'}" placeholder="رمز الدخول" required minlength="4">
-      ${first ? '<input id="pin2" type="password" autocomplete="new-password" placeholder="أعد كتابة الرمز" required minlength="4">' : ''}
-      <button class="btn primary wide">${first ? 'إنشاء الخزنة' : 'دخول'}</button>
+      <input id="pin1" type="password" autocomplete="${first ? 'new-password' : 'current-password'}" placeholder="كلمة السر" required minlength="${first ? 6 : 4}">
+      ${first ? '<input id="pin2" type="password" autocomplete="new-password" placeholder="أعد كتابة كلمة السر" required minlength="6"><div class="muted small">6 خانات أو أكثر. الأفضل حروف وأرقام.</div>' : ''}
+      <button class="btn primary wide">${first ? 'إنشاء الخزنة المشفّرة' : 'دخول'}</button>
       <div class="err" id="lockErr"></div>
-    </form></div>`;
+    </form><div class="lock-note">${ic('shield', 'sm')} مشفّرة بالكامل على جهازك</div></div>`;
   setTimeout(() => $('#pin1')?.focus(), 60);
   $('#lockForm').onsubmit = async e => {
     e.preventDefault();
-    const p1 = $('#pin1').value;
+    const p1 = $('#pin1').value, err = m => { busy(false); $('#lockErr').textContent = m; $('#pin1').value = ''; $('#pin1').focus(); };
     if (first) {
-      if (p1 !== $('#pin2').value) { $('#lockErr').textContent = 'الرمزين مو متطابقين'; return; }
-      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
-      await setMeta('pin', { salt, hash: await hashPin(p1, salt) });
-    } else if (await hashPin(p1, pin.salt) !== pin.hash) {
-      $('#lockErr').textContent = 'الرمز غلط'; $('#pin1').value = ''; return;
+      if (p1 !== $('#pin2').value) return err('كلمتين السر مو متطابقة');
+      busy('جاري إنشاء الخزنة المشفّرة…'); await Vault.create(p1);
+    } else if (legacy) {
+      busy('جاري التحقق…');
+      if (await hashPin(p1, legacy.salt) !== legacy.hash) return err('الرمز غلط');
+      await Vault.create(p1);
+    } else {
+      busy('جاري فتح الخزنة…');
+      if (!(await Vault.unlock(p1))) return err('كلمة السر غلط');
     }
+    try { await migrateLegacy(); } catch (x) { console.error(x); toast('صار خطأ أثناء التشفير، بيكمل المرة الجاية'); }
+    busy(false);
     unlock();
   };
+}
+async function withProgress(label, fn) {
+  let shown = false;
+  const t = setTimeout(() => { shown = true; busy(label + '…'); }, 400);
+  try { return await fn(f => { if (shown) busy(`${label}… ${Math.floor(f * 100)}%`); }); }
+  catch (e) { toast(e.message); return null; }
+  finally { clearTimeout(t); busy(false); }
 }
 function unlock() {
   S.unlocked = true; document.body.classList.remove('locked');
   const L = $('#lock'); L.hidden = true; L.innerHTML = '';
-  if (!S.started || location.hash.startsWith('#/share/') || !app.innerHTML) { S.started = true; navigator.storage?.persist?.(); route(); }
+  if (!S.started) navigator.storage?.persist?.();
+  S.started = true;
+  if (!S.dirty || location.hash.startsWith('#/share/')) route(); // بعد القفل نعيد العرض، إلا لو كنت تكتب
+  else hydrate();
   setTimeout(() => typeof checkReminders === 'function' && checkReminders(), 1000);
 }
 document.addEventListener('visibilitychange', () => {
@@ -204,10 +228,12 @@ async function route() {
     else if (a === 'e') await renderEditor(b, c);
     else if (a === 's') await renderSettings();
     else await renderHome();
+    if (!S.unlocked) { app.innerHTML = ''; return; } // انقفلت أثناء التحميل
     hydrate();
   } catch (err) {
     console.error(err);
-    app.innerHTML = `<div class="empty">صار خطأ: ${esc(err.message)}<br><a class="btn" href="#/">الرئيسية</a></div>`;
+    if (!S.unlocked) { app.innerHTML = ''; return; }
+    app.innerHTML =`<div class="empty">صار خطأ: ${esc(err.message)}<br><a class="btn" href="#/">الرئيسية</a></div>`;
   }
 }
 
@@ -230,7 +256,7 @@ function postCard(p, tname) {
   const snip = (p.text || '').slice(0, 260);
   const badges = [[p.images?.length, 'image'], [p.videos?.length, 'video'], [p.tables?.length, 'table'], [p.links?.length, 'link'], [p.files?.length, 'file']]
     .filter(x => x[0]).map(([n, i]) => `<span class="chip2">${ic(i)}${n}</span>`).join('');
-  return `<a class="pcard" href="#/p/${p.id}">${img ? `<img class="pc-img" data-blob="${img.id}" alt="">` : ''}
+  return `<a class="pcard" href="#/p/${p.id}">${img ? `<img class="pc-img" data-blob="${img.id}_t" data-fb="${img.id}" alt="">` : ''}
     <div class="pc-body"><div class="ptitle">${p.pinned ? ic('pin', 'sm') : ''}<span>${esc(p.title || 'بدون عنوان')}</span></div>
     ${snip ? `<div class="psnip">${esc(snip)}</div>` : ''}
     <div class="chips">${remChip(p.reminder)}${badges}<span class="pdate">${tname ? esc(tname) + ' · ' : ''}${fmtShort(p.updatedAt)}</span></div></div></a>`;
@@ -238,8 +264,8 @@ function postCard(p, tname) {
 const byTopic = posts => { const m = {}; for (const p of [...posts].sort((a, b) => b.updatedAt - a.updatedAt)) (m[p.topicId] = m[p.topicId] || []).push(p); return m; };
 
 async function renderHome() {
-  const topics = (await DB.all('topics')).sort((x, y) => y.createdAt - x.createdAt);
-  const posts = await DB.all('posts');
+  const topics = (await Store.topics()).sort((x, y) => y.createdAt - x.createdAt);
+  const posts = await Store.posts();
   const bt = byTopic(posts);
   app.innerHTML = `<header class="bar"><h1 class="brand">خزنتي</h1><div class="bar-actions">
       <button class="icon" data-act="lockNow" aria-label="قفل">${ic('lock')}</button>
@@ -269,9 +295,9 @@ function doSearch(q, topics, posts) {
 
 /* ---------- صفحة الموضوع ---------- */
 async function renderTopic(id) {
-  const t = await DB.get('topics', id);
+  const t = await Store.topic(id);
   if (!t) return go('#/', true);
-  const posts = (await DB.byIndex('posts', 'topicId', id)).sort((a, b) => b.updatedAt - a.updatedAt);
+  const posts = (await Store.postsOf(id)).sort((a, b) => b.updatedAt - a.updatedAt);
   const pinned = posts.filter(p => p.pinned), rest = posts.filter(p => !p.pinned);
   const list = S.postView === 'list';
   app.innerHTML = `<div class="thero" style="--c:${t.color}">
@@ -328,13 +354,13 @@ function topicDialog(t) {
     t.desc = $('#tDesc', d).value.trim();
     busy('جاري الحفظ…');
     try {
-      if ((newCover || removeCover) && t.coverId) { await DB.del('blobs', t.coverId); t.coverId = null; }
+      if ((newCover || removeCover) && t.coverId) { await Store.delBlob(t.coverId); t.coverId = null; }
       if (newCover) {
         const blob = await compressImage(newCover).catch(() => newCover);
-        t.coverId = uid(); await DB.put('blobs', { id: t.coverId, blob });
+        t.coverId = uid(); await Store.putBlob(t.coverId, blob);
       }
       t.updatedAt = Date.now();
-      await DB.put('topics', t);
+      await Store.putTopic(t);
       d.close();
       if (isNew) go('#/t/' + t.id); else route();
     } catch (err) { toast('ما قدرت أحفظ: ' + err.message); }
@@ -342,26 +368,27 @@ function topicDialog(t) {
   };
 }
 async function deletePost(p) {
-  for (const it of [...(p.images || []), ...(p.videos || []), ...(p.files || [])]) await DB.del('blobs', it.id);
-  await DB.del('posts', p.id);
+  for (const it of [...(p.images || []), ...(p.videos || []), ...(p.files || [])]) await Store.delBlob(it.id);
+  for (const im of p.images || []) await Store.delBlob(im.id + '_t');
+  await Store.delPost(p.id);
 }
 async function deleteTopic(id) {
-  const posts = await DB.byIndex('posts', 'topicId', id);
+  const posts = await Store.postsOf(id);
   if (!confirm(`تحذف الموضوع${posts.length ? ` و${posts.length} منشور داخله` : ''}؟ ما تقدر ترجعها.`)) return false;
   busy('جاري الحذف…');
   for (const p of posts) await deletePost(p);
-  const t = await DB.get('topics', id);
-  if (t?.coverId) await DB.del('blobs', t.coverId);
-  await DB.del('topics', id);
+  const t = await Store.topic(id);
+  if (t?.coverId) await Store.delBlob(t.coverId);
+  await Store.delTopic(id);
   busy(false); toast('انحذف الموضوع'); go('#/', true);
   return true;
 }
 
 /* ---------- عرض المنشور ---------- */
 async function renderPost(id) {
-  const p = await DB.get('posts', id);
+  const p = await Store.post(id);
   if (!p) return go('#/', true);
-  const t = await DB.get('topics', p.topicId);
+  const t = await Store.topic(p.topicId);
   S.view = p;
   const vids = p.videos || [], links = p.links || [], files = p.files || [], imgs = p.images || [], tables = p.tables || [];
   app.innerHTML = `<header class="bar"><button class="icon" data-go="#/t/${p.topicId}" aria-label="رجوع">${ic('back')}</button><div class="bar-actions">
@@ -374,10 +401,10 @@ async function renderPost(id) {
       <h1 class="post-title">${esc(p.title || 'بدون عنوان')}</h1>
       <div class="pmeta"><a href="#/t/${p.topicId}" class="chip" style="--c:${t?.color || '#444'}">${esc(t?.name || '')}</a>
         ${remChip(p.reminder)}<span>${fmtDate(p.createdAt)}</span>${p.updatedAt - p.createdAt > 60000 ? `<span>· عُدّل ${fmtDate(p.updatedAt)}</span>` : ''}</div>
-      ${imgs.length ? `<div class="gallery g${Math.min(imgs.length, 4)}">${imgs.map((im, i) => `<img data-blob="${im.id}" data-act="viewImg" data-i="${i}" alt="">`).join('')}</div>` : ''}
+      ${imgs.length ? `<div class="gallery g${Math.min(imgs.length, 4)}">${imgs.map((im, i) => `<img data-blob="${imgs.length > 1 ? im.id + '_t' : im.id}" data-fb="${im.id}" data-act="viewImg" data-i="${i}" alt="">`).join('')}</div>` : ''}
       ${p.html ? `<div class="rich" id="viewRich">${p.html}</div>` : ''}
       ${vids.length ? `<h3 class="sec">${ic('video')} الفيديوهات</h3>${vids.map(v => `<div class="vid">
-          <video controls playsinline preload="metadata" data-blob="${v.id}"></video>
+          <video controls playsinline hidden></video><button class="vid-play" data-act="playVid" data-id="${v.id}">${ic('play')}<span>تشغيل</span><small>${fmtSize(v.size)}</small></button>
           <div class="vid-bar"><span class="fname">${esc(v.name)} · ${fmtSize(v.size)}</span>
           <button class="btn sm" data-act="openBlob" data-id="${v.id}">${ic('external')} فتح كرابط</button>
           <button class="btn sm" data-act="dlBlob" data-id="${v.id}" data-name="${esc(v.name)}">${ic('download')} تحميل</button></div></div>`).join('')}` : ''}
@@ -407,7 +434,7 @@ function openViewer(list, i) {
     const k = e.target.closest('[data-v]')?.dataset.v;
     if (!k) { if (e.target === v) v.remove(); return; }
     if (k === 'x') v.remove(); else if (k === 'p') step(-1); else if (k === 'n') step(1);
-    else if (k === 'd') { const b = list[i].src ? await (await fetch(list[i].src)).blob() : (await DB.get('blobs', list[i].id))?.blob; if (b) download(b, list[i].name || 'image.jpg'); }
+    else if (k === 'd') { const b = list[i].src ? await (await fetch(list[i].src)).blob() : await Store.getBlob(list[i].id); if (b) download(b, list[i].name || 'image.jpg'); }
   };
   let sx = 0;
   v.addEventListener('touchstart', e => { sx = e.touches[0].clientX; }, { passive: true });
@@ -436,14 +463,14 @@ const attSection = (kind, icon, label, accept) => `<section class="att"><div cla
 async function renderEditor(pid, topicId) {
   let p;
   if (pid === 'new') {
-    if (!topicId || !(await DB.get('topics', topicId))) return go('#/', true);
+    if (!topicId || !(await Store.topic(topicId))) return go('#/', true);
     p = { id: uid(), topicId, title: '', html: '', text: '', images: [], videos: [], files: [], links: [], tables: [], folders: [], pinned: false, createdAt: Date.now(), updatedAt: Date.now() };
   } else {
-    const rec = await DB.get('posts', pid); if (!rec) return go('#/', true);
+    const rec = await Store.post(pid); if (!rec) return go('#/', true);
     p = structuredClone(rec);
     for (const k of ['images', 'videos', 'files', 'links', 'tables', 'folders']) p[k] = p[k] || [];
   }
-  const topics = (await DB.all('topics')).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  const topics = (await Store.topics()).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   S.ed = { p, isNew: pid === 'new', removed: [], tmp: [], range: null };
   S.editorHash = location.hash; S.dirty = false;
   app.innerHTML = `<header class="bar"><button class="icon" data-act="edBack" aria-label="رجوع">${ic('back')}</button>
@@ -590,14 +617,14 @@ async function edSave() {
   try {
     for (let i = 0; i < pending.length; i++) {
       const it = pending[i];
-      busy(`جاري حفظ المرفقات ${i + 1} من ${pending.length} (${fmtSize(it.size)})`);
-      await DB.put('blobs', { id: it.id, blob: it.file });
+      await Store.putBlob(it.id, it.file, f => busy(`جاري تشفير وحفظ المرفقات ${i + 1} من ${pending.length} (${fmtSize(it.size)}) ${Math.floor(f * 100)}%`));
+      if (p.images.includes(it)) await makeThumb(it.id, it.file);
     }
     busy('جاري الحفظ…');
-    for (const id of e.removed) await DB.del('blobs', id);
+    for (const id of e.removed) { await Store.delBlob(id); await Store.delBlob(id + '_t'); }
     const clean = a => a.map(({ file, _url, ...r }) => r);
     const rec = { ...p, images: clean(p.images), videos: clean(p.videos), files: clean(p.files), updatedAt: Date.now() };
-    await DB.put('posts', rec);
+    await Store.putPost(rec);
     S.dirty = false; toast('انحفظ ✓'); go('#/p/' + rec.id, true);
   } catch (err) {
     console.error(err);
@@ -612,7 +639,7 @@ function onCheckClick(e) {
   if (rtl ? e.clientX < r.right - 34 : e.clientX > r.left + 34) return false;
   li.classList.toggle('done');
   if (li.closest('#edBody')) S.dirty = true;
-  else if (li.closest('#viewRich')) (async () => { const p = await DB.get('posts', S.view.id); p.html = $('#viewRich').innerHTML; await DB.put('posts', p); S.view = p; })();
+  else if (li.closest('#viewRich')) (async () => { const p = await Store.post(S.view.id); p.html = $('#viewRich').innerHTML; await Store.putPost(p); S.view = p; })();
   return true;
 }
 
@@ -620,7 +647,7 @@ function onCheckClick(e) {
 async function renderSettings() {
   const est = (await navigator.storage?.estimate?.()) || {};
   const persisted = await navigator.storage?.persisted?.();
-  const nt = (await DB.all('topics')).length, np = (await DB.all('posts')).length;
+  const nt = (await Store.topics()).length, np = (await Store.posts()).length;
   const lockMin = (await getMeta('lockMin')) ?? 2;
   app.innerHTML = `<header class="bar"><button class="icon" data-go="#/" aria-label="رجوع">${ic('back')}</button><div class="bar-title">الإعدادات</div><span class="icon"></span></header>
     <main class="settings">
@@ -639,79 +666,52 @@ async function renderSettings() {
         <label>اقفل التطبيق إذا طلعت منه أكثر من
           <select id="lockMin">${[[0, 'لا تقفل (إلا عند إعادة الفتح)'], [1, 'دقيقة'], [2, 'دقيقتين'], [5, '5 دقائق'], [15, '15 دقيقة']]
             .map(([v, l]) => `<option value="${v}" ${v === lockMin ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-        <form id="pinForm" class="pinform"><div class="lbl">تغيير رمز الدخول</div>
-          <input type="password" id="pOld" placeholder="الرمز الحالي" required autocomplete="current-password">
-          <input type="password" id="pNew" placeholder="الرمز الجديد" required minlength="4" autocomplete="new-password">
-          <input type="password" id="pNew2" placeholder="أعد الرمز الجديد" required minlength="4" autocomplete="new-password">
-          <button class="btn">تغيير الرمز</button></form></section>
-      <section class="card"><h3>عن الخصوصية</h3>
-        <p>التطبيق ما يرسل ملفاتك لأي مكان: لا لسيرفر ولا لـ Claude ولا لأي أحد. كل شي يتخزن داخل جهازك.</p>
-        <p class="muted">رمز الدخول يقفل الواجهة عن أي أحد يمسك جوالك. الملفات نفسها غير مشفّرة داخل الجهاز للحين، والتشفير الكامل بيجي في مرحلة لاحقة.</p></section>
+        <form id="pinForm" class="pinform"><div class="lbl">تغيير كلمة السر</div>
+          <input type="password" id="pOld" placeholder="كلمة السر الحالية" required autocomplete="current-password">
+          <input type="password" id="pNew" placeholder="كلمة السر الجديدة" required minlength="6" autocomplete="new-password">
+          <input type="password" id="pNew2" placeholder="أعد كلمة السر الجديدة" required minlength="6" autocomplete="new-password">
+          <button class="btn">تغيير كلمة السر</button></form></section>
+      <section class="card"><h3>${ic('shield', 'sm')} التشفير</h3>
+        <p class="ok">✅ كل بياناتك مشفّرة على الجهاز: المواضيع، والمنشورات، والصور، والفيديوهات، والملفات، والجداول.</p>
+        <p class="muted small">AES-256-GCM بمفتاح عشوائي، والمفتاح نفسه مشفّر بكلمة سرك (PBKDF2-SHA256، 600 ألف دورة). كلمة السر ما تنحفظ في أي مكان، ولو نسيتها ما فيه أي طريقة ترجع البيانات. النسخ الاحتياطية بعد مشفّرة بنفس كلمة السر.</p>
+        <p class="muted small">التطبيق ما يرسل ملفاتك لأي مكان: لا لسيرفر ولا لـ Claude ولا لأي أحد.</p></section>
     </main>`;
   $('#lockMin').onchange = async e => { const v = +e.target.value; await setMeta('lockMin', v); S.lockMs = v * 60000; toast('تم'); };
   $('#bkFile').onchange = e => e.target.files[0] && importBackup(e.target.files[0]);
   $('#pinForm').onsubmit = async e => {
     e.preventDefault();
-    const pin = await getMeta('pin');
-    if (await hashPin($('#pOld').value, pin.salt) !== pin.hash) return toast('الرمز الحالي غلط');
-    if ($('#pNew').value !== $('#pNew2').value) return toast('الرمز الجديد مو متطابق');
-    const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
-    await setMeta('pin', { salt, hash: await hashPin($('#pNew').value, salt) });
-    e.target.reset(); toast('تغيّر الرمز ✓');
+    if ($('#pNew').value !== $('#pNew2').value) return toast('كلمة السر الجديدة مو متطابقة');
+    busy('جاري تغيير كلمة السر…');
+    const ok = await Vault.changePassword($('#pOld').value, $('#pNew').value);
+    busy(false);
+    if (!ok) return toast('كلمة السر الحالية غلط');
+    e.target.reset(); toast('تغيّرت كلمة السر ✓');
   };
-}
-
-// صيغة النسخة: "KHZNATI1" + طول الفهرس (16 خانة) + فهرس JSON + الملفات متتالية
-async function exportBackup() {
-  busy('جاري تجهيز النسخة…');
-  try {
-    const topics = await DB.all('topics'), posts = await DB.all('posts'), blobs = await DB.all('blobs');
-    let off = 0;
-    const entries = blobs.map(b => { const e = { id: b.id, type: b.blob.type, size: b.blob.size, offset: off }; off += b.blob.size; return e; });
-    const man = new TextEncoder().encode(JSON.stringify({ app: 'khaznati', version: 1, exportedAt: Date.now(), topics, posts, blobs: entries }));
-    const head = new TextEncoder().encode('KHZNATI1' + String(man.length).padStart(16, '0'));
-    const out = new Blob([head, man, ...blobs.map(b => b.blob)], { type: 'application/octet-stream' });
-    download(out, `khaznati-backup-${new Date().toISOString().slice(0, 10)}.khz`);
-    toast(`النسخة جاهزة (${fmtSize(out.size)})`);
-  } catch (err) { toast('فشل التصدير: ' + err.message); }
-  finally { busy(false); }
-}
-async function importBackup(file) {
-  try {
-    const head = await file.slice(0, 24).text();
-    if (!head.startsWith('KHZNATI1')) return toast('هذا مو ملف نسخة من خزنتي');
-    const len = parseInt(head.slice(8), 10);
-    const man = JSON.parse(await file.slice(24, 24 + len).text());
-    if (!confirm(`النسخة فيها ${man.topics.length} موضوع و${man.posts.length} منشور. تبي تسترجعها؟ (بتندمج مع الموجود)`)) return;
-    const base = 24 + len;
-    for (let i = 0; i < man.blobs.length; i++) {
-      const e = man.blobs[i];
-      busy(`جاري الاسترجاع ${i + 1} من ${man.blobs.length}`);
-      await DB.put('blobs', { id: e.id, blob: file.slice(base + e.offset, base + e.offset + e.size, e.type) });
-    }
-    for (const t of man.topics) await DB.put('topics', t);
-    for (const p of man.posts) await DB.put('posts', p);
-    toast('تم الاسترجاع ✓'); go('#/');
-  } catch (err) { toast('فشل الاسترجاع: ' + err.message); }
-  finally { busy(false); $('#bkFile') && ($('#bkFile').value = ''); }
 }
 
 /* ---------- الأزرار ---------- */
 const ACT = {
   lockNow: () => showLock(),
   newTopic: () => topicDialog(),
-  editTopic: async a => topicDialog(await DB.get('topics', a.dataset.id)),
+  editTopic: async a => topicDialog(await Store.topic(a.dataset.id)),
   pinPost: async a => {
-    const p = await DB.get('posts', a.dataset.id); p.pinned = !p.pinned; await DB.put('posts', p);
+    const p = await Store.post(a.dataset.id); p.pinned = !p.pinned; await Store.putPost(p);
     a.classList.toggle('on', p.pinned); toast(p.pinned ? 'تم التثبيت أعلى الموضوع' : 'أُلغي التثبيت');
   },
   print: () => window.print(),
   delPost: async a => {
     if (!confirm('تحذف المنشور وكل مرفقاته؟')) return;
-    const p = await DB.get('posts', a.dataset.id); await deletePost(p); toast('انحذف'); go('#/t/' + p.topicId, true);
+    const p = await Store.post(a.dataset.id); await deletePost(p); toast('انحذف'); go('#/t/' + p.topicId, true);
   },
-  openBlob: async a => { const u = await blobUrl(a.dataset.id); if (u) window.open(u, '_blank'); },
-  dlBlob: async a => { const r = await DB.get('blobs', a.dataset.id); if (r) download(r.blob, a.dataset.name); },
+  openBlob: async a => { const b = await withProgress('جاري فك التشفير', f => Store.getBlob(a.dataset.id, f)); if (b) window.open(URL.createObjectURL(b), '_blank'); },
+  playVid: async a => {
+    const box = a.closest('.vid'), v = box.querySelector('video');
+    const b = await withProgress('جاري فك تشفير الفيديو', f => Store.getBlob(a.dataset.id, f));
+    if (!b) return toast('الفيديو مو موجود');
+    const u = URL.createObjectURL(b); urls.set('v:' + a.dataset.id, u);
+    v.src = u; a.remove(); v.hidden = false; v.play().catch(() => {});
+  },
+  dlBlob: async a => { const b = await withProgress('جاري فك التشفير', f => Store.getBlob(a.dataset.id, f)); if (b) download(b, a.dataset.name); },
   viewImg: a => openViewer(S.view.images, +a.dataset.i),
   pick: a => { const pk = $('#picker'); pk.accept = a.dataset.accept; pk.dataset.kind = a.dataset.kind; pk.value = ''; pk.click(); },
   rmAtt: a => {

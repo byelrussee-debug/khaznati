@@ -45,7 +45,7 @@ function renderFB() {
 }
 
 async function openPreview(it) {
-  const blob = it.file || (await DB.get('blobs', it.id))?.blob;
+  const blob = it.file || await withProgress('جاري فك التشفير', g => Store.getBlob(it.id, g));
   if (!blob) return toast('الملف مو موجود');
   const url = URL.createObjectURL(blob), e = extOf(it.name), type = it.type || blob.type || '';
   const ov = document.createElement('div'); ov.className = 'preview';

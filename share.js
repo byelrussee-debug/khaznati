@@ -142,8 +142,8 @@ async function shareDialog(p) {
     try {
       const o = { v: 1, title: p.title, html: p.html || '', links: p.links || [], tables: p.tables || [], created: p.createdAt, images: [] };
       if ($('#shImg', d)?.checked) for (const im of p.images || []) {
-        const r = await DB.get('blobs', im.id);
-        if (r) o.images.push(await toDataURL(await compressImage(r.blob, 900, 0.6).catch(() => r.blob)));
+        const b = await Store.getBlob(im.id);
+        if (b) o.images.push(await toDataURL(await compressImage(b, 900, 0.6).catch(() => b)));
       }
       const url = location.origin + location.pathname + '#/share/' + await packShare(o, pass);
       $('#shUrl', d).value = url; $('#shOut', d).hidden = false;
@@ -183,7 +183,7 @@ async function exportHTML(p, withMedia) {
   try {
     const parts = [`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(p.title)}</title><style>${EXPORT_CSS}</style></head><body><article>`,
       `<h1>${esc(p.title)}</h1><div class="meta">${fmtDate(p.createdAt)}</div>`];
-    const blobOf = async id => (await DB.get('blobs', id))?.blob;
+    const blobOf = id => Store.getBlob(id);
     if (p.images?.length) {
       parts.push('<div class="gallery">');
       for (const im of p.images) { const b = await blobOf(im.id); if (b) parts.push('<img alt="" src="', await toDataURL(b), '">'); }
@@ -216,6 +216,6 @@ async function exportHTML(p, withMedia) {
 }
 
 Object.assign(ACT, {
-  share: async a => shareDialog(await DB.get('posts', a.dataset.id)),
+  share: async a => shareDialog(await Store.post(a.dataset.id)),
   leaveShare: () => { if (S.unlocked) go('#/'); else { history.replaceState(null, '', location.pathname); app.innerHTML = ''; showLock(); } },
 });
