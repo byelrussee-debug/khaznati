@@ -1,0 +1,687 @@
+'use strict';
+/* خزنتي — تطبيق شخصي، كل البيانات تتخزن داخل جهازك (IndexedDB) وما تطلع منه. */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const app = $('#app');
+const S = { unlocked: false, started: false, dirty: false, editorHash: null, restoring: false, hiddenAt: 0, lockMs: 120000, ed: null, view: null };
+
+const COLORS = ['#c2412d', '#d9651b', '#c99a06', '#2f8f4e', '#138a7e', '#2a64c9', '#6b3fc4', '#9b2c6f', '#6d4c3d', '#3e4f5c'];
+const TEXT_COLORS = ['#ff4d4d', '#ff9f1a', '#ffd400', '#2ecc71', '#1de9b6', '#3d8bff', '#a66bff', '#ff66b3', '#ffffff', '#9e9e9e', '#000000'];
+const HL_COLORS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#00bfa5', '#1e5eff', '#8e24aa', '#ec407a', 'transparent'];
+const SIZES = [{ v: '<h2>', l: 'عنوان كبير' }, { v: '<h3>', l: 'عنوان' }, { v: '<p>', l: 'نص عادي' }, { v: '2', l: 'صغير' }, { v: '5', l: 'كبير' }, { v: '6', l: 'كبير جداً' }];
+
+function fmtSize(b) { if (!b) return '0 B'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; const i = Math.min(4, Math.floor(Math.log(b) / Math.log(1024))); return (b / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + u[i]; }
+const fmtDate = t => new Date(t).toLocaleDateString('ar', { year: 'numeric', month: 'long', day: 'numeric', numberingSystem: 'latn', calendar: 'gregory' });
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+
+/* ---------- أيقونات ---------- */
+const ICONS = {
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  settings: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  back: '<polyline points="9 18 15 12 9 6"/>',
+  fwd: '<polyline points="15 18 9 12 15 6"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+  video: '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  file: '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  pin: '<path d="M12 17v5"/><path d="M5 17h14l-2-4V5h1V3H6v2h1v8z"/>',
+  printer: '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+  external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
+  x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  check: '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+  list: '<line x1="9" y1="6" x2="21" y2="6"/><line x1="9" y1="12" x2="21" y2="12"/><line x1="9" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+  undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>',
+  redo: '<path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 15-6.7L21 13"/>',
+  marker: '<path d="M9 11l-6 6v3h9l3-3"/><path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
+  aright: '<line x1="21" y1="10" x2="7" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="21" y1="18" x2="7" y2="18"/>',
+  acenter: '<line x1="18" y1="10" x2="6" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="18" y1="18" x2="6" y2="18"/>',
+  aleft: '<line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/>',
+  eraser: '<path d="M20 20H7L3 16l10-10 7 7-6 6"/><line x1="6" y1="11" x2="13" y2="18"/>',
+};
+const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
+
+/* ---------- قاعدة البيانات (داخل الجهاز) ---------- */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('khaznati', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        d.createObjectStore('topics', { keyPath: 'id' });
+        d.createObjectStore('posts', { keyPath: 'id' }).createIndex('topicId', 'topicId');
+        d.createObjectStore('blobs', { keyPath: 'id' });
+        d.createObjectStore('meta', { keyPath: 'key' });
+      };
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  tx(store, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction(store, mode);
+      let out; const r = fn(t.objectStore(store));
+      if (r) r.onsuccess = () => { out = r.result; };
+      t.oncomplete = () => res(out);
+      t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error);
+    });
+  },
+  get(s, k) { return this.tx(s, 'readonly', st => st.get(k)); },
+  all(s) { return this.tx(s, 'readonly', st => st.getAll()); },
+  put(s, v) { return this.tx(s, 'readwrite', st => st.put(v)); },
+  del(s, k) { return this.tx(s, 'readwrite', st => st.delete(k)); },
+  byIndex(s, i, v) { return this.tx(s, 'readonly', st => st.index(i).getAll(v)); },
+};
+const getMeta = async k => (await DB.get('meta', k))?.value;
+const setMeta = (k, value) => DB.put('meta', { key: k, value });
+
+const urls = new Map();
+async function blobUrl(id) {
+  if (!id) return '';
+  if (urls.has(id)) return urls.get(id);
+  const r = await DB.get('blobs', id);
+  if (!r) return '';
+  const u = URL.createObjectURL(r.blob); urls.set(id, u); return u;
+}
+function releaseUrls() { for (const u of urls.values()) URL.revokeObjectURL(u); urls.clear(); }
+function hydrate(root = document) {
+  $$('[data-blob]', root).forEach(async el => {
+    if (el.dataset.done) return; el.dataset.done = '1';
+    const u = await blobUrl(el.dataset.blob); if (!u) return;
+    if (el.tagName === 'IMG' || el.tagName === 'VIDEO') el.src = u; else el.style.backgroundImage = `url("${u}")`;
+  });
+}
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name || 'file';
+  document.body.append(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+}
+
+/* ---------- واجهة عامة ---------- */
+let toastT;
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
+function busy(m) {
+  let o = $('#busy');
+  if (m === false) { o && o.remove(); return; }
+  if (!o) { o = document.createElement('div'); o.id = 'busy'; document.body.append(o); }
+  o.innerHTML = `<div class="busy-box"><div class="spin"></div><div>${esc(m)}</div></div>`;
+}
+
+async function compressImage(file, max = 1600, q = 0.86) {
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('compress'))), 'image/jpeg', q));
+}
+
+/* ---------- القفل ---------- */
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+async function hashPin(pin, saltB64) {
+  const salt = Uint8Array.from(atob(saltB64), c => c.charCodeAt(0));
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  return b64(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 200000, hash: 'SHA-256' }, k, 256));
+}
+async function showLock() {
+  const pin = await getMeta('pin'); const first = !pin;
+  S.unlocked = false; document.body.classList.add('locked');
+  const L = $('#lock'); L.hidden = false;
+  L.innerHTML = `<div class="lock-box"><div class="logo">${ic('lock')}</div><h1>خزنتي</h1>
+    <p>${first ? 'أول مرة؟ اختر رمز دخول واحفظه زين. ما فيه طريقة لاسترجاعه.' : 'أدخل رمز الدخول'}</p>
+    <form id="lockForm">
+      <input id="pin1" type="password" autocomplete="${first ? 'new-password' : 'current-password'}" placeholder="رمز الدخول" required minlength="4">
+      ${first ? '<input id="pin2" type="password" autocomplete="new-password" placeholder="أعد كتابة الرمز" required minlength="4">' : ''}
+      <button class="btn primary wide">${first ? 'إنشاء الخزنة' : 'دخول'}</button>
+      <div class="err" id="lockErr"></div>
+    </form></div>`;
+  setTimeout(() => $('#pin1')?.focus(), 60);
+  $('#lockForm').onsubmit = async e => {
+    e.preventDefault();
+    const p1 = $('#pin1').value;
+    if (first) {
+      if (p1 !== $('#pin2').value) { $('#lockErr').textContent = 'الرمزين مو متطابقين'; return; }
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      await setMeta('pin', { salt, hash: await hashPin(p1, salt) });
+    } else if (await hashPin(p1, pin.salt) !== pin.hash) {
+      $('#lockErr').textContent = 'الرمز غلط'; $('#pin1').value = ''; return;
+    }
+    unlock();
+  };
+}
+function unlock() {
+  S.unlocked = true; document.body.classList.remove('locked');
+  const L = $('#lock'); L.hidden = true; L.innerHTML = '';
+  if (!S.started) { S.started = true; navigator.storage?.persist?.(); route(); }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) S.hiddenAt = Date.now();
+  else if (S.unlocked && S.lockMs > 0 && Date.now() - S.hiddenAt > S.lockMs) showLock();
+});
+
+/* ---------- التنقل ---------- */
+const go = (h, replace) => (replace ? location.replace(h) : (location.hash = h));
+async function route() {
+  if (!S.unlocked) return;
+  if (S.restoring) { S.restoring = false; return; }
+  if (S.dirty && location.hash !== S.editorHash) {
+    if (!confirm('عندك تعديلات ما حفظتها. تبي تتركها؟')) { S.restoring = true; location.hash = S.editorHash; return; }
+    S.dirty = false;
+  }
+  cleanupEditor(); releaseUrls();
+  $$('.viewer, dialog').forEach(x => x.remove());
+  window.scrollTo(0, 0);
+  const [, a, b, c] = location.hash.slice(1).split('/');
+  try {
+    if (a === 't') await renderTopic(b);
+    else if (a === 'p') await renderPost(b);
+    else if (a === 'e') await renderEditor(b, c);
+    else if (a === 's') await renderSettings();
+    else await renderHome();
+    hydrate();
+  } catch (err) {
+    console.error(err);
+    app.innerHTML = `<div class="empty">صار خطأ: ${esc(err.message)}<br><a class="btn" href="#/">الرئيسية</a></div>`;
+  }
+}
+
+/* ---------- الرئيسية ---------- */
+const topicCard = (t, n) => `<a class="tcard" href="#/t/${t.id}" style="--c:${t.color}" data-l="${esc([...t.name][0] || '')}">
+  ${t.coverId ? `<div class="tcover" data-blob="${t.coverId}"></div>` : ''}
+  <div class="tbody"><div class="tname">${esc(t.name)}</div><div class="tmeta">${n} منشور</div></div></a>`;
+
+function postCard(p, tname) {
+  const img = p.images?.[0];
+  const snip = (p.text || '').slice(0, 140);
+  const badges = [[p.images?.length, 'image'], [p.videos?.length, 'video'], [p.links?.length, 'link'], [p.files?.length, 'file']]
+    .filter(x => x[0]).map(([n, i]) => `<span class="badge">${ic(i)}${n}</span>`).join('');
+  return `<a class="pcard" href="#/p/${p.id}">${img ? `<div class="pthumb" data-blob="${img.id}"></div>` : ''}
+    <div class="pinfo"><div class="ptitle">${p.pinned ? ic('pin', 'sm') : ''}<span>${esc(p.title || 'بدون عنوان')}</span></div>
+    ${snip ? `<div class="psnip">${esc(snip)}</div>` : ''}
+    <div class="pfoot">${badges}<span class="pdate">${tname ? esc(tname) + ' · ' : ''}${fmtDate(p.updatedAt)}</span></div></div></a>`;
+}
+
+async function renderHome() {
+  const topics = (await DB.all('topics')).sort((x, y) => y.createdAt - x.createdAt);
+  const posts = await DB.all('posts');
+  const cnt = {}; posts.forEach(p => { cnt[p.topicId] = (cnt[p.topicId] || 0) + 1; });
+  app.innerHTML = `<header class="bar"><h1 class="brand">خزنتي</h1><div class="bar-actions">
+      <button class="icon" data-act="lockNow" aria-label="قفل">${ic('lock')}</button>
+      <button class="icon" data-go="#/s" aria-label="الإعدادات">${ic('settings')}</button></div></header>
+    <div class="searchbox">${ic('search')}<input id="q" type="search" placeholder="ابحث في مواضيعك ومنشوراتك"></div>
+    <div id="results" hidden></div>
+    <main id="grid" class="grid">${topics.length ? topics.map(t => topicCard(t, cnt[t.id] || 0)).join('')
+      : `<div class="empty big">${ic('image', 'xl')}<p>ما عندك مواضيع للحين.<br>ابدأ بأول موضوع وحط له صورة غلاف.</p></div>`}</main>
+    <button class="fab" data-act="newTopic">${ic('plus')}<span>موضوع جديد</span></button>`;
+  const q = $('#q'); let t;
+  q.oninput = () => { clearTimeout(t); t = setTimeout(() => doSearch(q.value, topics, posts), 150); };
+}
+function doSearch(q, topics, posts) {
+  q = q.trim().toLowerCase();
+  const R = $('#results'), G = $('#grid');
+  if (!q) { R.hidden = true; G.hidden = false; return; }
+  const tn = Object.fromEntries(topics.map(t => [t.id, t.name]));
+  const tm = topics.filter(t => t.name.toLowerCase().includes(q));
+  const pm = posts.filter(p => [p.title, p.text, ...(p.links || []).flatMap(l => [l.title, l.url]), ...(p.files || []).map(f => f.name)]
+    .join(' ').toLowerCase().includes(q));
+  R.innerHTML = ((tm.length ? `<h3 class="sec">المواضيع</h3><div class="grid">${tm.map(t => topicCard(t, posts.filter(p => p.topicId === t.id).length)).join('')}</div>` : '')
+    + (pm.length ? `<h3 class="sec">المنشورات</h3><div class="plist">${pm.map(p => postCard(p, tn[p.topicId])).join('')}</div>` : ''))
+    || `<div class="empty">ما لقيت شي لـ «${esc(q)}»</div>`;
+  R.hidden = false; G.hidden = true; hydrate(R);
+}
+
+/* ---------- صفحة الموضوع ---------- */
+async function renderTopic(id) {
+  const t = await DB.get('topics', id);
+  if (!t) return go('#/', true);
+  const posts = (await DB.byIndex('posts', 'topicId', id)).sort((a, b) => (b.pinned - a.pinned) || (b.updatedAt - a.updatedAt));
+  app.innerHTML = `<div class="thero" style="--c:${t.color}">
+      ${t.coverId ? `<div class="hero-img" data-blob="${t.coverId}"></div><div class="hero-shade"></div>` : ''}
+      <header class="bar over"><button class="icon" data-go="#/" aria-label="رجوع">${ic('back')}</button>
+        <div class="bar-actions"><button class="icon" data-act="editTopic" data-id="${t.id}" aria-label="تعديل">${ic('edit')}</button></div></header>
+      <h1 class="hero-title">${esc(t.name)}</h1><div class="hero-meta">${posts.length} منشور</div></div>
+    <main class="plist">${posts.length ? posts.map(p => postCard(p)).join('') : `<div class="empty">ما فيه منشورات هنا للحين.</div>`}</main>
+    <a class="fab" href="#/e/new/${t.id}">${ic('plus')}<span>منشور جديد</span></a>`;
+}
+
+function topicDialog(t) {
+  const isNew = !t;
+  t = t ? { ...t } : { id: uid(), name: '', color: COLORS[Math.floor(Math.random() * COLORS.length)], coverId: null, createdAt: Date.now() };
+  let newCover = null, removeCover = false;
+  const d = document.createElement('dialog'); d.className = 'dlg';
+  d.innerHTML = `<form><h2>${isNew ? 'موضوع جديد' : 'تعديل الموضوع'}</h2>
+    <div class="cover-pick" id="cp" style="--c:${t.color}">${t.coverId ? `<div class="cp-img" data-blob="${t.coverId}"></div>` : ''}
+      <span class="cp-label">${ic('image')} صورة الغلاف</span></div>
+    <button type="button" class="btn sm ghost" id="cpRemove" ${t.coverId ? '' : 'hidden'}>إزالة الغلاف</button>
+    <label>اسم الموضوع<input id="tName" required maxlength="80" value="${esc(t.name)}" placeholder="مثلاً: ذكريات الطفولة"></label>
+    <div class="lbl">اللون</div>
+    <div class="swatches" id="tColors">${COLORS.map(c => `<button type="button" class="sw ${c === t.color ? 'on' : ''}" style="background:${c}" data-c="${c}" aria-label="لون"></button>`).join('')}</div>
+    <div class="dlg-actions">${!isNew ? `<button type="button" class="btn danger ghost" id="tDel">${ic('trash')} حذف</button>` : ''}
+      <span class="grow"></span><button type="button" class="btn ghost" id="tCancel">إلغاء</button><button class="btn primary">حفظ</button></div>
+    <input type="file" accept="image/*" id="cpFile" hidden></form>`;
+  document.body.append(d); hydrate(d); d.showModal();
+  const cp = $('#cp', d);
+  cp.onclick = () => $('#cpFile', d).click();
+  $('#cpFile', d).onchange = e => {
+    const f = e.target.files[0]; if (!f) return;
+    newCover = f; removeCover = false;
+    let img = $('.cp-img', cp);
+    if (!img) { img = document.createElement('div'); img.className = 'cp-img'; cp.prepend(img); }
+    img.style.backgroundImage = `url("${URL.createObjectURL(f)}")`;
+    $('#cpRemove', d).hidden = false;
+  };
+  $('#cpRemove', d).onclick = () => { newCover = null; removeCover = true; $('.cp-img', cp)?.remove(); $('#cpRemove', d).hidden = true; };
+  $('#tColors', d).onclick = e => {
+    const b = e.target.closest('.sw'); if (!b) return;
+    t.color = b.dataset.c; $$('.sw', d).forEach(x => x.classList.toggle('on', x === b)); cp.style.setProperty('--c', t.color);
+  };
+  $('#tCancel', d).onclick = () => d.close();
+  d.onclose = () => d.remove();
+  $('#tDel', d)?.addEventListener('click', async () => { if (await deleteTopic(t.id)) d.close(); });
+  $('form', d).onsubmit = async e => {
+    e.preventDefault();
+    t.name = $('#tName', d).value.trim(); if (!t.name) return;
+    busy('جاري الحفظ…');
+    try {
+      if ((newCover || removeCover) && t.coverId) { await DB.del('blobs', t.coverId); t.coverId = null; }
+      if (newCover) {
+        const blob = await compressImage(newCover).catch(() => newCover);
+        t.coverId = uid(); await DB.put('blobs', { id: t.coverId, blob });
+      }
+      t.updatedAt = Date.now();
+      await DB.put('topics', t);
+      d.close();
+      if (isNew) go('#/t/' + t.id); else route();
+    } catch (err) { toast('ما قدرت أحفظ: ' + err.message); }
+    finally { busy(false); }
+  };
+}
+async function deletePost(p) {
+  for (const it of [...(p.images || []), ...(p.videos || []), ...(p.files || [])]) await DB.del('blobs', it.id);
+  await DB.del('posts', p.id);
+}
+async function deleteTopic(id) {
+  const posts = await DB.byIndex('posts', 'topicId', id);
+  if (!confirm(`تحذف الموضوع${posts.length ? ` و${posts.length} منشور داخله` : ''}؟ ما تقدر ترجعها.`)) return false;
+  busy('جاري الحذف…');
+  for (const p of posts) await deletePost(p);
+  const t = await DB.get('topics', id);
+  if (t?.coverId) await DB.del('blobs', t.coverId);
+  await DB.del('topics', id);
+  busy(false); toast('انحذف الموضوع'); go('#/', true);
+  return true;
+}
+
+/* ---------- عرض المنشور ---------- */
+async function renderPost(id) {
+  const p = await DB.get('posts', id);
+  if (!p) return go('#/', true);
+  const t = await DB.get('topics', p.topicId);
+  S.view = p;
+  const vids = p.videos || [], links = p.links || [], files = p.files || [], imgs = p.images || [];
+  app.innerHTML = `<header class="bar"><button class="icon" data-go="#/t/${p.topicId}" aria-label="رجوع">${ic('back')}</button><div class="bar-actions">
+      <button class="icon ${p.pinned ? 'on' : ''}" data-act="pinPost" data-id="${p.id}" aria-label="تثبيت">${ic('pin')}</button>
+      <button class="icon" data-act="print" aria-label="حفظ PDF">${ic('printer')}</button>
+      <button class="icon" data-go="#/e/${p.id}" aria-label="تعديل">${ic('edit')}</button>
+      <button class="icon danger" data-act="delPost" data-id="${p.id}" aria-label="حذف">${ic('trash')}</button></div></header>
+    <article class="post">
+      <h1 class="post-title">${esc(p.title || 'بدون عنوان')}</h1>
+      <div class="pmeta"><a href="#/t/${p.topicId}" class="chip" style="--c:${t?.color || '#444'}">${esc(t?.name || '')}</a>
+        <span>${fmtDate(p.createdAt)}</span>${p.updatedAt - p.createdAt > 60000 ? `<span>· عُدّل ${fmtDate(p.updatedAt)}</span>` : ''}</div>
+      ${imgs.length ? `<div class="gallery g${Math.min(imgs.length, 4)}">${imgs.map((im, i) => `<img data-blob="${im.id}" data-act="viewImg" data-i="${i}" alt="">`).join('')}</div>` : ''}
+      ${p.html ? `<div class="rich" id="viewRich">${p.html}</div>` : ''}
+      ${vids.length ? `<h3 class="sec">${ic('video')} الفيديوهات</h3>${vids.map(v => `<div class="vid">
+          <video controls playsinline preload="metadata" data-blob="${v.id}"></video>
+          <div class="vid-bar"><span class="fname">${esc(v.name)} · ${fmtSize(v.size)}</span>
+          <button class="btn sm" data-act="openBlob" data-id="${v.id}">${ic('external')} فتح كرابط</button>
+          <button class="btn sm" data-act="dlBlob" data-id="${v.id}" data-name="${esc(v.name)}">${ic('download')} تحميل</button></div></div>`).join('')}` : ''}
+      ${links.length ? `<h3 class="sec">${ic('link')} الروابط</h3><div class="links">${links.map(l => `<a class="linkrow" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${ic('link')}
+          <div><div class="lt">${esc(l.title || hostOf(l.url))}</div><div class="lu" dir="ltr">${esc(l.url)}</div></div>${ic('external')}</a>`).join('')}</div>` : ''}
+      ${files.length ? `<h3 class="sec">${ic('file')} الملفات</h3><div class="files">${files.map(f => `<div class="filerow">${ic('file')}
+          <div class="fmeta"><div class="lt">${esc(f.name)}</div><div class="lu">${fmtSize(f.size)}</div></div>
+          <button class="btn sm" data-act="openBlob" data-id="${f.id}">فتح</button>
+          <button class="icon sm" data-act="dlBlob" data-id="${f.id}" data-name="${esc(f.name)}" aria-label="تحميل">${ic('download')}</button></div>`).join('')}</div>` : ''}
+    </article>`;
+}
+
+function openViewer(list, i) {
+  const v = document.createElement('div'); v.className = 'viewer'; document.body.append(v);
+  const show = async () => {
+    v.innerHTML = `<img src="${await blobUrl(list[i].id)}" alt="">
+      <button class="icon vx" data-v="x" aria-label="إغلاق">${ic('x')}</button>
+      <button class="icon vdl" data-v="d" aria-label="تحميل">${ic('download')}</button>
+      ${list.length > 1 ? `<button class="icon vprev" data-v="p">${ic('back')}</button><button class="icon vnext" data-v="n">${ic('fwd')}</button><div class="vcount">${i + 1} / ${list.length}</div>` : ''}`;
+  };
+  const step = d => { i = (i + d + list.length) % list.length; show(); };
+  v.onclick = async e => {
+    const k = e.target.closest('[data-v]')?.dataset.v;
+    if (!k) { if (e.target === v) v.remove(); return; }
+    if (k === 'x') v.remove(); else if (k === 'p') step(-1); else if (k === 'n') step(1);
+    else if (k === 'd') { const r = await DB.get('blobs', list[i].id); download(r.blob, list[i].name || 'image.jpg'); }
+  };
+  let sx = 0;
+  v.addEventListener('touchstart', e => { sx = e.touches[0].clientX; }, { passive: true });
+  v.addEventListener('touchend', e => { const dx = e.changedTouches[0].clientX - sx; if (Math.abs(dx) > 50 && list.length > 1) step(dx > 0 ? 1 : -1); });
+  show();
+}
+
+/* ---------- المحرر ---------- */
+const TOOLBAR = `
+  <button data-cmd="undo" aria-label="تراجع">${ic('undo')}</button><button data-cmd="redo" aria-label="إعادة">${ic('redo')}</button><span class="sep"></span>
+  <button data-cmd="bold"><b>B</b></button><button data-cmd="italic"><i style="font-family:serif">I</i></button>
+  <button data-cmd="underline"><u>U</u></button><button data-cmd="strikeThrough"><s>S</s></button><span class="sep"></span>
+  <button data-pop="color" aria-label="لون الخط"><span class="tcolor">A</span></button>
+  <button data-pop="hl" aria-label="تظليل">${ic('marker')}</button>
+  <button data-pop="size" aria-label="الحجم"><span style="font-weight:700">Aa</span></button><span class="sep"></span>
+  <button data-cmd="checklist" aria-label="قائمة مهام">${ic('check')}</button>
+  <button data-cmd="insertUnorderedList" aria-label="قائمة">${ic('list')}</button>
+  <button data-cmd="insertOrderedList" aria-label="قائمة مرقمة"><b>1.</b></button><span class="sep"></span>
+  <button data-cmd="justifyRight" aria-label="يمين">${ic('aright')}</button><button data-cmd="justifyCenter" aria-label="وسط">${ic('acenter')}</button>
+  <button data-cmd="justifyLeft" aria-label="يسار">${ic('aleft')}</button><button data-cmd="removeFormat" aria-label="مسح التنسيق">${ic('eraser')}</button>`;
+
+const attSection = (kind, icon, label, accept) => `<section class="att"><div class="att-head"><span>${ic(icon)} ${label}</span>
+  <button class="btn sm" data-act="pick" data-kind="${kind}" data-accept="${accept}">${ic('plus')} إضافة</button></div>
+  <div id="att-${kind}" class="${kind === 'images' ? 'att-imgs' : 'att-rows'}"></div></section>`;
+
+async function renderEditor(pid, topicId) {
+  let p;
+  if (pid === 'new') {
+    if (!topicId || !(await DB.get('topics', topicId))) return go('#/', true);
+    p = { id: uid(), topicId, title: '', html: '', text: '', images: [], videos: [], files: [], links: [], pinned: false, createdAt: Date.now(), updatedAt: Date.now() };
+  } else {
+    const rec = await DB.get('posts', pid); if (!rec) return go('#/', true);
+    p = structuredClone(rec);
+    for (const k of ['images', 'videos', 'files', 'links']) p[k] = p[k] || [];
+  }
+  const topics = (await DB.all('topics')).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  S.ed = { p, isNew: pid === 'new', removed: [], tmp: [], range: null };
+  S.editorHash = location.hash; S.dirty = false;
+  app.innerHTML = `<header class="bar"><button class="icon" data-act="edBack" aria-label="رجوع">${ic('back')}</button>
+      <div class="bar-title">${S.ed.isNew ? 'منشور جديد' : 'تعديل المنشور'}</div>
+      <button class="btn primary" data-act="edSave">حفظ</button></header>
+    <div class="editor">
+      <select id="edTopic" class="ed-topic" aria-label="الموضوع">${topics.map(t => `<option value="${t.id}" ${t.id === p.topicId ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      <input id="edTitle" class="ed-title" placeholder="العنوان" value="${esc(p.title)}" maxlength="200">
+      <div class="toolbar" id="tb">${TOOLBAR}</div>
+      <div class="pop" id="pop" hidden></div>
+      <div id="edBody" class="rich ed-body" contenteditable="true" data-ph="اكتب هنا…">${p.html || ''}</div>
+      ${attSection('images', 'image', 'الصور', 'image/*')}
+      ${attSection('videos', 'video', 'الفيديوهات', 'video/*')}
+      <section class="att"><div class="att-head"><span>${ic('link')} الروابط</span></div>
+        <div class="link-add"><input id="lnUrl" type="url" inputmode="url" placeholder="الصق الرابط هنا" dir="ltr">
+        <input id="lnTitle" placeholder="اسم الرابط (اختياري)"><button class="btn sm" data-act="addLink">${ic('plus')} إضافة</button></div>
+        <div id="att-links" class="att-rows"></div></section>
+      ${attSection('files', 'file', 'الملفات', '')}
+    </div>
+    <input type="file" id="picker" hidden multiple>`;
+  renderAtt();
+  document.execCommand('defaultParagraphSeparator', false, 'p');
+  const body = $('#edBody'), mark = () => { S.dirty = true; };
+  body.addEventListener('input', mark);
+  $('#edTitle').addEventListener('input', mark);
+  $('#edTopic').onchange = mark;
+  body.addEventListener('paste', e => {
+    const t = e.clipboardData.getData('text/plain');
+    if (t) { e.preventDefault(); document.execCommand('insertText', false, t); }
+  });
+  for (const el of [$('#tb'), $('#pop')]) el.addEventListener('mousedown', e => e.preventDefault());
+  $('#tb').addEventListener('click', onToolbar);
+  $('#pop').addEventListener('click', onPop);
+  $('#picker').onchange = onPick;
+  if (S.ed.isNew) $('#edTitle').focus();
+}
+function cleanupEditor() { if (S.ed) { S.ed.tmp.forEach(u => URL.revokeObjectURL(u)); S.ed = null; } }
+
+document.addEventListener('selectionchange', () => {
+  const b = $('#edBody'), s = getSelection();
+  if (S.ed && b && s.rangeCount && b.contains(s.anchorNode)) S.ed.range = s.getRangeAt(0).cloneRange();
+});
+function restoreSel() {
+  const b = $('#edBody'); b.focus({ preventScroll: true });
+  const r = S.ed?.range;
+  if (r && b.contains(r.startContainer)) { const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+}
+function cmd(c, v = null) {
+  restoreSel();
+  document.execCommand('styleWithCSS', false, c === 'foreColor' || c === 'hiliteColor');
+  document.execCommand(c, false, v);
+  S.dirty = true;
+}
+function toggleChecklist() {
+  restoreSel();
+  const li = () => { const n = getSelection().anchorNode; return (n?.nodeType === 1 ? n : n?.parentElement)?.closest('#edBody li'); };
+  let item = li(), ul = item?.parentElement;
+  if (ul?.classList.contains('checklist')) { document.execCommand('insertUnorderedList'); S.dirty = true; return; }
+  if (!ul || ul.tagName !== 'UL') { document.execCommand('insertUnorderedList'); item = li(); ul = item?.parentElement; }
+  if (ul && ul.tagName === 'UL') ul.classList.add('checklist');
+  S.dirty = true;
+}
+function onToolbar(e) {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.pop) return togglePop(b.dataset.pop);
+  hidePop();
+  if (b.dataset.cmd === 'checklist') toggleChecklist(); else cmd(b.dataset.cmd);
+}
+function hidePop() { const P = $('#pop'); if (P) P.hidden = true; }
+function togglePop(kind) {
+  const P = $('#pop');
+  if (!P.hidden && P.dataset.kind === kind) return hidePop();
+  P.dataset.kind = kind;
+  if (kind === 'color') P.innerHTML = TEXT_COLORS.map(c => `<button class="sw" style="background:${c}" data-v="${c}" aria-label="${c}"></button>`).join('');
+  else if (kind === 'hl') P.innerHTML = HL_COLORS.map(c => `<button class="sw ${c === 'transparent' ? 'none' : ''}" style="background:${c}" data-v="${c}" aria-label="${c === 'transparent' ? 'بدون تظليل' : c}"></button>`).join('');
+  else P.innerHTML = SIZES.map(s => `<button class="szbtn" data-v="${s.v}">${s.l}</button>`).join('');
+  P.hidden = false;
+}
+function onPop(e) {
+  const b = e.target.closest('button'); if (!b) return;
+  const k = $('#pop').dataset.kind, v = b.dataset.v;
+  if (k === 'color') cmd('foreColor', v);
+  else if (k === 'hl') cmd('hiliteColor', v);
+  else if (v.startsWith('<')) cmd('formatBlock', v);
+  else cmd('fontSize', v);
+  hidePop();
+}
+function tmpUrl(it) { if (!it._url) { it._url = URL.createObjectURL(it.file); S.ed.tmp.push(it._url); } return it._url; }
+function renderAtt() {
+  const p = S.ed.p;
+  $('#att-images').innerHTML = p.images.map((im, i) => `<div class="att-img"><img ${im.file ? `src="${tmpUrl(im)}"` : `data-blob="${im.id}"`} alt="">
+    <button class="x" data-act="rmAtt" data-kind="images" data-i="${i}" aria-label="حذف">${ic('x')}</button></div>`).join('');
+  for (const k of ['videos', 'files']) {
+    $('#att-' + k).innerHTML = p[k].map((f, i) => `<div class="filerow">${ic(k === 'videos' ? 'video' : 'file')}
+      <div class="fmeta"><div class="lt">${esc(f.name)}</div><div class="lu">${fmtSize(f.size)}${f.file ? ' · جديد' : ''}</div></div>
+      <button class="icon sm" data-act="rmAtt" data-kind="${k}" data-i="${i}" aria-label="حذف">${ic('x')}</button></div>`).join('');
+  }
+  $('#att-links').innerHTML = p.links.map((l, i) => `<div class="filerow">${ic('link')}
+    <div class="fmeta"><div class="lt">${esc(l.title || hostOf(l.url))}</div><div class="lu" dir="ltr">${esc(l.url)}</div></div>
+    <button class="icon sm" data-act="rmAtt" data-kind="links" data-i="${i}" aria-label="حذف">${ic('x')}</button></div>`).join('');
+  hydrate($('.editor'));
+}
+function onPick(e) {
+  const kind = e.target.dataset.kind;
+  for (const f of e.target.files) S.ed.p[kind].push({ id: uid(), name: f.name, type: f.type, size: f.size, file: f });
+  S.dirty = true; renderAtt();
+}
+async function edSave() {
+  const e = S.ed, p = e.p, body = $('#edBody');
+  p.title = $('#edTitle').value.trim();
+  p.topicId = $('#edTopic').value || p.topicId;
+  const text = body.innerText.replace(/\u00a0/g, ' ').trim();
+  p.html = (text || body.querySelector('li,hr')) ? body.innerHTML : '';
+  p.text = text;
+  const n = p.images.length + p.videos.length + p.files.length + p.links.length;
+  if (!p.title && !text && !n) return toast('المنشور فاضي. اكتب شي أو أضف مرفق');
+  if (!p.title) p.title = text.split('\n')[0].slice(0, 60) || 'بدون عنوان';
+  const pending = [...p.images, ...p.videos, ...p.files].filter(x => x.file);
+  try {
+    for (let i = 0; i < pending.length; i++) {
+      const it = pending[i];
+      busy(`جاري حفظ المرفقات ${i + 1} من ${pending.length} (${fmtSize(it.size)})`);
+      await DB.put('blobs', { id: it.id, blob: it.file });
+    }
+    busy('جاري الحفظ…');
+    for (const id of e.removed) await DB.del('blobs', id);
+    const clean = a => a.map(({ file, _url, ...r }) => r);
+    const rec = { ...p, images: clean(p.images), videos: clean(p.videos), files: clean(p.files), updatedAt: Date.now() };
+    await DB.put('posts', rec);
+    S.dirty = false; toast('انحفظ ✓'); go('#/p/' + rec.id, true);
+  } catch (err) {
+    console.error(err);
+    toast(err?.name === 'QuotaExceededError' ? 'المساحة على الجهاز ما تكفي' : 'ما قدرت أحفظ: ' + err.message);
+  } finally { busy(false); }
+}
+
+/* ---------- قوائم المهام: الضغط على المربع ---------- */
+function onCheckClick(e) {
+  const li = e.target.closest('ul.checklist > li'); if (!li) return false;
+  const r = li.getBoundingClientRect(), rtl = getComputedStyle(li).direction === 'rtl';
+  if (rtl ? e.clientX < r.right - 34 : e.clientX > r.left + 34) return false;
+  li.classList.toggle('done');
+  if (li.closest('#edBody')) S.dirty = true;
+  else if (li.closest('#viewRich')) (async () => { const p = await DB.get('posts', S.view.id); p.html = $('#viewRich').innerHTML; await DB.put('posts', p); S.view = p; })();
+  return true;
+}
+
+/* ---------- الإعدادات والنسخ الاحتياطي ---------- */
+async function renderSettings() {
+  const est = (await navigator.storage?.estimate?.()) || {};
+  const persisted = await navigator.storage?.persisted?.();
+  const nt = (await DB.all('topics')).length, np = (await DB.all('posts')).length;
+  const lockMin = (await getMeta('lockMin')) ?? 2;
+  app.innerHTML = `<header class="bar"><button class="icon" data-go="#/" aria-label="رجوع">${ic('back')}</button><div class="bar-title">الإعدادات</div><span class="icon"></span></header>
+    <main class="settings">
+      <section class="card"><h3>المساحة</h3>
+        <div class="meter"><div style="width:${est.quota ? Math.max(1, Math.min(100, est.usage / est.quota * 100)) : 0}%"></div></div>
+        <p>مستخدم <b>${fmtSize(est.usage || 0)}</b> من <b>${fmtSize(est.quota || 0)}</b> متاحة للتطبيق على هذا الجهاز.</p>
+        <p class="muted">${nt} موضوع · ${np} منشور</p>
+        <p>${persisted ? '✅ التخزين محمي من الحذف التلقائي' : '⚠️ التخزين غير محمي. ثبّت التطبيق على الشاشة الرئيسية ثم اضغط الزر'}</p>
+        ${persisted ? '' : '<button class="btn" data-act="persist">احمِ التخزين</button>'}</section>
+      <section class="card"><h3>النسخ الاحتياطي</h3>
+        <p>كل بياناتك محفوظة على هذا الجهاز فقط. لو مسحت بيانات المتصفح أو ضاع الجوال تروح، فخذ نسخة احتياطية بشكل دوري واحفظها على هارد أو كمبيوتر.</p>
+        <div class="row"><button class="btn primary" data-act="exportBk">${ic('download')} تصدير نسخة</button>
+        <button class="btn" data-act="importBk">استرجاع نسخة</button></div>
+        <input type="file" id="bkFile" accept=".khz" hidden></section>
+      <section class="card"><h3>القفل</h3>
+        <label>اقفل التطبيق إذا طلعت منه أكثر من
+          <select id="lockMin">${[[0, 'لا تقفل (إلا عند إعادة الفتح)'], [1, 'دقيقة'], [2, 'دقيقتين'], [5, '5 دقائق'], [15, '15 دقيقة']]
+            .map(([v, l]) => `<option value="${v}" ${v === lockMin ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <form id="pinForm" class="pinform"><div class="lbl">تغيير رمز الدخول</div>
+          <input type="password" id="pOld" placeholder="الرمز الحالي" required autocomplete="current-password">
+          <input type="password" id="pNew" placeholder="الرمز الجديد" required minlength="4" autocomplete="new-password">
+          <input type="password" id="pNew2" placeholder="أعد الرمز الجديد" required minlength="4" autocomplete="new-password">
+          <button class="btn">تغيير الرمز</button></form></section>
+      <section class="card"><h3>عن الخصوصية</h3>
+        <p>التطبيق ما يرسل ملفاتك لأي مكان: لا لسيرفر ولا لـ Claude ولا لأي أحد. كل شي يتخزن داخل جهازك.</p>
+        <p class="muted">رمز الدخول يقفل الواجهة عن أي أحد يمسك جوالك. الملفات نفسها غير مشفّرة داخل الجهاز للحين، والتشفير الكامل بيجي في مرحلة لاحقة.</p></section>
+    </main>`;
+  $('#lockMin').onchange = async e => { const v = +e.target.value; await setMeta('lockMin', v); S.lockMs = v * 60000; toast('تم'); };
+  $('#bkFile').onchange = e => e.target.files[0] && importBackup(e.target.files[0]);
+  $('#pinForm').onsubmit = async e => {
+    e.preventDefault();
+    const pin = await getMeta('pin');
+    if (await hashPin($('#pOld').value, pin.salt) !== pin.hash) return toast('الرمز الحالي غلط');
+    if ($('#pNew').value !== $('#pNew2').value) return toast('الرمز الجديد مو متطابق');
+    const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+    await setMeta('pin', { salt, hash: await hashPin($('#pNew').value, salt) });
+    e.target.reset(); toast('تغيّر الرمز ✓');
+  };
+}
+
+// صيغة النسخة: "KHZNATI1" + طول الفهرس (16 خانة) + فهرس JSON + الملفات متتالية
+async function exportBackup() {
+  busy('جاري تجهيز النسخة…');
+  try {
+    const topics = await DB.all('topics'), posts = await DB.all('posts'), blobs = await DB.all('blobs');
+    let off = 0;
+    const entries = blobs.map(b => { const e = { id: b.id, type: b.blob.type, size: b.blob.size, offset: off }; off += b.blob.size; return e; });
+    const man = new TextEncoder().encode(JSON.stringify({ app: 'khaznati', version: 1, exportedAt: Date.now(), topics, posts, blobs: entries }));
+    const head = new TextEncoder().encode('KHZNATI1' + String(man.length).padStart(16, '0'));
+    const out = new Blob([head, man, ...blobs.map(b => b.blob)], { type: 'application/octet-stream' });
+    download(out, `khaznati-backup-${new Date().toISOString().slice(0, 10)}.khz`);
+    toast(`النسخة جاهزة (${fmtSize(out.size)})`);
+  } catch (err) { toast('فشل التصدير: ' + err.message); }
+  finally { busy(false); }
+}
+async function importBackup(file) {
+  try {
+    const head = await file.slice(0, 24).text();
+    if (!head.startsWith('KHZNATI1')) return toast('هذا مو ملف نسخة من خزنتي');
+    const len = parseInt(head.slice(8), 10);
+    const man = JSON.parse(await file.slice(24, 24 + len).text());
+    if (!confirm(`النسخة فيها ${man.topics.length} موضوع و${man.posts.length} منشور. تبي تسترجعها؟ (بتندمج مع الموجود)`)) return;
+    const base = 24 + len;
+    for (let i = 0; i < man.blobs.length; i++) {
+      const e = man.blobs[i];
+      busy(`جاري الاسترجاع ${i + 1} من ${man.blobs.length}`);
+      await DB.put('blobs', { id: e.id, blob: file.slice(base + e.offset, base + e.offset + e.size, e.type) });
+    }
+    for (const t of man.topics) await DB.put('topics', t);
+    for (const p of man.posts) await DB.put('posts', p);
+    toast('تم الاسترجاع ✓'); go('#/');
+  } catch (err) { toast('فشل الاسترجاع: ' + err.message); }
+  finally { busy(false); $('#bkFile') && ($('#bkFile').value = ''); }
+}
+
+/* ---------- الأزرار ---------- */
+const ACT = {
+  lockNow: () => showLock(),
+  newTopic: () => topicDialog(),
+  editTopic: async a => topicDialog(await DB.get('topics', a.dataset.id)),
+  pinPost: async a => {
+    const p = await DB.get('posts', a.dataset.id); p.pinned = !p.pinned; await DB.put('posts', p);
+    a.classList.toggle('on', p.pinned); toast(p.pinned ? 'تم التثبيت أعلى الموضوع' : 'أُلغي التثبيت');
+  },
+  print: () => window.print(),
+  delPost: async a => {
+    if (!confirm('تحذف المنشور وكل مرفقاته؟')) return;
+    const p = await DB.get('posts', a.dataset.id); await deletePost(p); toast('انحذف'); go('#/t/' + p.topicId, true);
+  },
+  openBlob: async a => { const u = await blobUrl(a.dataset.id); if (u) window.open(u, '_blank'); },
+  dlBlob: async a => { const r = await DB.get('blobs', a.dataset.id); if (r) download(r.blob, a.dataset.name); },
+  viewImg: a => openViewer(S.view.images, +a.dataset.i),
+  pick: a => { const pk = $('#picker'); pk.accept = a.dataset.accept; pk.dataset.kind = a.dataset.kind; pk.value = ''; pk.click(); },
+  rmAtt: a => {
+    const { kind, i } = a.dataset; const [it] = S.ed.p[kind].splice(+i, 1);
+    if (it && !it.file && kind !== 'links') S.ed.removed.push(it.id);
+    S.dirty = true; renderAtt();
+  },
+  addLink: () => {
+    let u = $('#lnUrl').value.trim();
+    if (!u) return toast('الصق رابط أول');
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u;
+    if (!/^https?:\/\//i.test(u)) return toast('الرابط لازم يبدأ بـ http أو https');
+    S.ed.p.links.push({ url: u, title: $('#lnTitle').value.trim() });
+    $('#lnUrl').value = $('#lnTitle').value = ''; S.dirty = true; renderAtt();
+  },
+  edBack: () => go(S.ed.isNew ? '#/t/' + S.ed.p.topicId : '#/p/' + S.ed.p.id),
+  edSave: () => edSave(),
+  persist: async () => { const ok = await navigator.storage?.persist?.(); toast(ok ? 'تمت الحماية ✓' : 'المتصفح رفض. ثبّت التطبيق على الشاشة الرئيسية أول'); route(); },
+  exportBk: () => exportBackup(),
+  importBk: () => $('#bkFile').click(),
+};
+document.addEventListener('click', e => {
+  if (onCheckClick(e)) { e.preventDefault(); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { go(g.dataset.go); return; }
+  const a = e.target.closest('[data-act]');
+  if (a && ACT[a.dataset.act]) { e.preventDefault(); ACT[a.dataset.act](a, e); }
+});
+
+/* ---------- التشغيل ---------- */
+(async function init() {
+  try { await DB.open(); }
+  catch { document.body.classList.remove('locked'); app.innerHTML = '<div class="empty">المتصفح هذا ما يدعم التخزين. جرّب Chrome.</div>'; return; }
+  S.lockMs = ((await getMeta('lockMin')) ?? 2) * 60000;
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  window.addEventListener('hashchange', route);
+  showLock();
+})();
