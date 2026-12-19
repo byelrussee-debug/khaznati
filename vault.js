@@ -60,16 +60,17 @@ const Vault = {
 const Store = {
   async _all(s) { return Promise.all((await DB.all(s)).filter(r => r.d).map(r => Vault.decJSON(r.d, s + ':' + r.id))); },
   async _get(s, id) { const r = id && await DB.get(s, id); return r?.d ? Vault.decJSON(r.d, s + ':' + id) : undefined; },
-  async _put(s, o) { await DB.put(s, { id: o.id, d: await Vault.encJSON(o, s + ':' + o.id) }); },
+  // m = وقت آخر تعديل (رقم بس، بدون محتوى) عشان المزامنة تعرف أي نسخة أحدث
+  async _put(s, o) { await DB.put(s, { id: o.id, m: Date.now(), d: await Vault.encJSON(o, s + ':' + o.id) }); },
   topics() { return this._all('topics'); },
   topic(id) { return this._get('topics', id); },
   putTopic(t) { return this._put('topics', t); },
-  delTopic(id) { return DB.del('topics', id); },
+  async delTopic(id) { await DB.del('topics', id); await Sync.tomb('topics:' + id); },
   posts() { return this._all('posts'); },
   post(id) { return this._get('posts', id); },
   async postsOf(tid) { return (await this.posts()).filter(p => p.topicId === tid); },
-  async putPost(p) { await this._put('posts', p); await syncRem(p.id, p.reminder); },
-  async delPost(id) { await DB.del('posts', id); await syncRem(id, null); },
+  async putPost(p) { await this._put('posts', p); await syncRem(p.id, p.reminder); if (p.reminder?.gcal && typeof GCal !== 'undefined') GCal.kick(); },
+  async delPost(id) { await DB.del('posts', id); await syncRem(id, null); await Sync.tomb('posts:' + id); },
   async putBlob(id, blob, onProg) {
     const n = Math.max(1, Math.ceil(blob.size / CHUNK));
     await DB.tx('chunks', 'readwrite', st => st.delete(IDBKeyRange.bound(id + ':', id + ':\uffff')));
@@ -78,7 +79,7 @@ const Store = {
       await DB.put('chunks', { k: ckey(id, i), d: await Vault.enc(part, ckey(id, i)) });
       onProg?.((i + 1) / n);
     }
-    await DB.put('blobs', { id, n, m: await Vault.encJSON({ type: blob.type || '', size: blob.size }, 'blob:' + id) });
+    await DB.put('blobs', { id, n, t: Date.now(), m: await Vault.encJSON({ type: blob.type || '', size: blob.size }, 'blob:' + id) });
   },
   async getBlob(id, onProg) {
     const r = id && await DB.get('blobs', id);
@@ -100,6 +101,54 @@ const Store = {
     if (!id) return;
     await DB.tx('chunks', 'readwrite', st => st.delete(IDBKeyRange.bound(id + ':', id + ':\uffff')));
     await DB.del('blobs', id);
+    await Sync.tomb('blobs:' + id);
+  },
+};
+
+/* ---- المزامنة: دمج بين جهازين بدون فك التشفير ----
+   كل سجل معه وقت تعديله. الأحدث يفوز. المحذوفات تنسجل (tomb) عشان الحذف ينتقل للجهاز الثاني بعد. */
+const Sync = {
+  async tombs() { return (await getMeta('tomb')) || {}; },
+  async tomb(key) { const t = await this.tombs(); t[key] = Date.now(); await setMeta('tomb', t); },
+  // السجلات المشفّرة كما هي (للرفع أو لملف المزامنة)
+  async records(s, since = 0) {
+    return (await DB.all(s)).filter(r => r.d && (r.m || 0) > since).map(r => ({ id: r.id, m: r.m || 0, d: b64u.enc(new Uint8Array(r.d)) }));
+  },
+  // يدمج المحذوفات القادمة ويطبّقها. يرجع كل المحذوفات بعد الدمج
+  async applyTombs(inc = {}) {
+    const t = await this.tombs();
+    for (const [k, v] of Object.entries(inc)) if (!(t[k] >= v)) t[k] = v;
+    await setMeta('tomb', t);
+    for (const [k, v] of Object.entries(t)) {
+      const i = k.indexOf(':'), s = k.slice(0, i), id = k.slice(i + 1);
+      if (!['topics', 'posts', 'blobs'].includes(s)) continue;
+      const r = await DB.get(s, id);
+      if (!r || ((s === 'blobs' ? r.t : r.m) || 0) > v) continue; // انعدل بعد الحذف: يبقى
+      if (s === 'blobs') await DB.tx('chunks', 'readwrite', st => st.delete(IDBKeyRange.bound(id + ':', id + ':\uffff')));
+      await DB.del(s, id);
+    }
+    return t;
+  },
+  dead(t, s, id, m) { return t[s + ':' + id] != null && (m || 0) <= t[s + ':' + id]; },
+  // يدمج سجلات قادمة. move = إعادة تشفير لو المصدر خزنة ثانية
+  async mergeRecords(s, list, tombs, move = (u8) => u8) {
+    let n = 0;
+    for (const r of list) {
+      if (this.dead(tombs, s, r.id, r.m)) continue;
+      const loc = await DB.get(s, r.id);
+      if (loc && (loc.m || 0) >= (r.m || 0) && loc.d) continue;
+      await DB.put(s, { id: r.id, m: r.m || 0, d: await move(b64u.dec(r.d), s + ':' + r.id) }); n++;
+    }
+    return n;
+  },
+  // يبني فهرس التنبيهات من جديد بعد أي دمج
+  async rebuildRem() {
+    const old = (await getMeta('rem')) || {}, idx = {};
+    for (const p of await Store.posts()) {
+      const r = p.reminder; if (!r || r.done) continue;
+      idx[p.id] = { at: r.at, repeat: r.repeat, notified: old[p.id]?.at === r.at ? old[p.id].notified || 0 : 0 };
+    }
+    await setMeta('rem', idx);
   },
 };
 
@@ -156,35 +205,42 @@ function askPassword(title, hint = '') {
   });
 }
 
-/* ---- النسخ الاحتياطي (مشفّر) ----
+/* ---- النسخ الاحتياطي وملف المزامنة (مشفّر) ----
    "KHZNATI2" + طول الفهرس (16 خانة) + فهرس JSON + القطع المشفّرة متتالية.
-   النسخة تبقى مشفّرة وتحتاج كلمة السر عشان تنفتح. */
-async function exportBackup() {
-  busy('جاري تجهيز النسخة…');
+   since > 0 = ملف مزامنة: بس اللي تغيّر من آخر مرة. الاسترجاع يدمج (الأحدث يفوز) وما يمسح شي. */
+async function exportBackup(since = 0) {
+  busy('جاري تجهيز الملف…');
   try {
-    const enc = r => ({ id: r.id, d: b64u.enc(new Uint8Array(r.d)) });
-    const topics = (await DB.all('topics')).filter(r => r.d).map(enc), posts = (await DB.all('posts')).filter(r => r.d).map(enc);
-    const blobs = (await DB.all('blobs')).filter(r => r.m), entries = [], data = [];
+    const now = Date.now();
+    const topics = await Sync.records('topics', since), posts = await Sync.records('posts', since);
+    const blobs = (await DB.all('blobs')).filter(r => r.m && (r.t || 0) > since), entries = [], data = [];
     for (let bi = 0; bi < blobs.length; bi++) {
       const b = blobs[bi], lens = [];
-      busy(`جاري تجهيز النسخة… ${bi + 1} من ${blobs.length}`);
+      busy(`جاري تجهيز الملف… ${bi + 1} من ${blobs.length}`);
       for (let i = 0; i < b.n; i++) { const c = await DB.get('chunks', ckey(b.id, i)); lens.push(c.d.byteLength); data.push(new Blob([c.d])); }
-      entries.push({ id: b.id, n: b.n, m: b64u.enc(new Uint8Array(b.m)), lens });
+      entries.push({ id: b.id, n: b.n, t: b.t || 0, m: b64u.enc(new Uint8Array(b.m)), lens });
     }
-    const man = TE.encode(JSON.stringify({ app: 'khaznati', version: 2, exportedAt: Date.now(), vault: await getMeta('vault'), rem: (await getMeta('rem')) || {}, topics, posts, blobs: entries }));
+    const man = TE.encode(JSON.stringify({ app: 'khaznati', version: 3, since, exportedAt: now, vault: await getMeta('vault'), tomb: await Sync.tombs(), topics, posts, blobs: entries }));
     const out = new Blob([TE.encode('KHZNATI2' + String(man.length).padStart(16, '0')), man, ...data], { type: 'application/octet-stream' });
-    download(out, `khaznati-backup-${new Date().toISOString().slice(0, 10)}.khz`);
-    toast(`النسخة جاهزة ومشفّرة (${fmtSize(out.size)})`);
+    const day = new Date().toISOString().slice(0, 10);
+    download(out, since ? `khaznati-sync-${day}.khz` : `khaznati-backup-${day}.khz`);
+    if (since > 0) { const sy = (await getMeta('sync')) || {}; sy.lastExport = now; await setMeta('sync', sy); }
+    toast(`${since ? 'ملف المزامنة' : 'النسخة'} جاهز ومشفّر (${fmtSize(out.size)})${since ? ` · ${topics.length + posts.length} تعديل` : ''}`);
   } catch (err) { toast('فشل التصدير: ' + err.message); }
   finally { busy(false); }
 }
-async function importBackup(file) {
+async function readBackupHead(file) {
+  const head = await file.slice(0, 24).text();
+  if (!/^KHZNATI[12]/.test(head)) return null;
+  const len = parseInt(head.slice(8), 10);
+  return { head, base: 24 + len, man: JSON.parse(await file.slice(24, 24 + len).text()) };
+}
+async function importBackup(file, ask = true) {
   try {
-    const head = await file.slice(0, 24).text();
-    const len = parseInt(head.slice(8), 10), base = 24 + len;
-    if (!/^KHZNATI[12]/.test(head)) return toast('هذا مو ملف نسخة من خزنتي');
-    const man = JSON.parse(await file.slice(24, base).text());
-    if (!confirm(`النسخة فيها ${man.topics.length} موضوع و${man.posts.length} منشور. تبي تسترجعها؟ (بتندمج مع الموجود)`)) return;
+    const h = await readBackupHead(file);
+    if (!h) return toast('هذا مو ملف من خزنتي');
+    const { head, base, man } = h;
+    if (ask && !confirm(`${man.since ? 'ملف المزامنة' : 'النسخة'} فيه ${man.topics.length} موضوع و${man.posts.length} منشور. تبي تدمجه مع اللي عندك؟ (الأحدث يفوز، وما ينمسح شي)`)) return;
 
     if (head.startsWith('KHZNATI1')) { // نسخة قديمة غير مشفّرة: نشفّرها وحنا نسترجعها
       for (let i = 0; i < man.blobs.length; i++) {
@@ -202,20 +258,24 @@ async function importBackup(file) {
         try { bk = await Vault.unwrapWith(man.vault, pw); } catch { return toast('كلمة السر غلط'); }
       }
       const move = async (u8, aad) => (bk ? Vault.enc(await Vault.dec(u8, aad, bk), aad) : u8);
+      const tombs = await Sync.applyTombs(man.tomb || {});
       let off = base;
       for (let bi = 0; bi < man.blobs.length; bi++) {
-        const e = man.blobs[bi]; busy(`جاري الاسترجاع ${bi + 1} من ${man.blobs.length}`);
+        const e = man.blobs[bi], size = e.lens.reduce((a, b) => a + b, 0);
+        const have = await DB.get('blobs', e.id);
+        if (Sync.dead(tombs, 'blobs', e.id, e.t) || (have?.m && (have.t || 0) >= (e.t || 0))) { off += size; continue; } // موجود أو محذوف
+        busy(`جاري الدمج ${bi + 1} من ${man.blobs.length}`);
         await DB.tx('chunks', 'readwrite', st => st.delete(IDBKeyRange.bound(e.id + ':', e.id + ':\uffff')));
         for (let i = 0; i < e.n; i++) {
           const u8 = new Uint8Array(await file.slice(off, off + e.lens[i]).arrayBuffer()); off += e.lens[i];
           await DB.put('chunks', { k: ckey(e.id, i), d: await move(u8, ckey(e.id, i)) });
         }
-        await DB.put('blobs', { id: e.id, n: e.n, m: await move(b64u.dec(e.m), 'blob:' + e.id) });
+        await DB.put('blobs', { id: e.id, n: e.n, t: e.t || 0, m: await move(b64u.dec(e.m), 'blob:' + e.id) });
       }
-      for (const [s, list] of [['topics', man.topics], ['posts', man.posts]]) for (const r of list) await DB.put(s, { id: r.id, d: await move(b64u.dec(r.d), s + ':' + r.id) });
-      for (const p of await Store.posts()) await syncRem(p.id, p.reminder);
+      for (const s of ['topics', 'posts']) await Sync.mergeRecords(s, man[s], tombs, move);
+      await Sync.rebuildRem();
     }
-    toast('تم الاسترجاع ✓'); go('#/');
+    toast('تم الدمج ✓'); go('#/');
   } catch (err) { console.error(err); toast('فشل الاسترجاع: ' + err.message); }
-  finally { busy(false); $('#bkFile') && ($('#bkFile').value = ''); }
+  finally { busy(false); $('#bkFile') && ($('#bkFile').value = ''); $('#syFile') && ($('#syFile').value = ''); }
 }

@@ -20,6 +20,7 @@ const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } 
 
 /* ---------- أيقونات ---------- */
 const ICONS = {
+  sync: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><polyline points="21 3 21 8 16 8"/><polyline points="3 21 3 16 8 16"/>',
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   settings: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
@@ -165,8 +166,9 @@ async function showLock() {
       ${first ? '<input id="pin2" type="password" autocomplete="new-password" placeholder="أعد كتابة كلمة السر" required minlength="6"><div class="muted small">6 خانات أو أكثر. الأفضل حروف وأرقام.</div>' : ''}
       <button class="btn primary wide">${first ? 'إنشاء الخزنة المشفّرة' : 'دخول'}</button>
       <div class="err" id="lockErr"></div>
-    </form><div class="lock-note">${ic('shield', 'sm')} مشفّرة بالكامل على جهازك</div></div>`;
+    </form>${first ? `<button type="button" class="btn ghost wide" id="adoptBtn">${ic('sync')} عندي خزنة على جهاز ثاني</button>` : ''}<div class="lock-note">${ic('shield', 'sm')} مشفّرة بالكامل على جهازك</div></div>`;
   setTimeout(() => $('#pin1')?.focus(), 60);
+  $('#adoptBtn')?.addEventListener('click', adoptScreen);
   $('#lockForm').onsubmit = async e => {
     e.preventDefault();
     const p1 = $('#pin1').value, err = m => { busy(false); $('#lockErr').textContent = m; $('#pin1').value = ''; $('#pin1').focus(); };
@@ -184,6 +186,50 @@ async function showLock() {
     try { await migrateLegacy(); } catch (x) { console.error(x); toast('صار خطأ أثناء التشفير، بيكمل المرة الجاية'); }
     busy(false);
     unlock();
+  };
+}
+/* جهاز جديد (مثلاً الكمبيوتر): يفتح نفس الخزنة بدل ما ينشئ وحدة جديدة */
+function adoptScreen() {
+  const L = $('#lock');
+  L.innerHTML = `<div class="lock-box"><div class="logo">${ic('sync')}</div><h1>نفس خزنتك</h1>
+    <p>افتح خزنتك اللي على جوالك بنفس كلمة السر.</p>
+    <div class="seg"><button type="button" class="on" data-src="drive">من Google Drive</button><button type="button" data-src="file">من ملف</button></div>
+    <form id="adForm">
+      <div id="adDrive"><input id="adCid" dir="ltr" placeholder="Client ID (نفس اللي في الجوال)" value="${esc(G.cfg.clientId || '')}" autocomplete="off">
+        <div class="muted small">تلقاه في جوالك: الإعدادات ← المزامنة ← إعدادات متقدمة</div></div>
+      <div id="adFile" hidden><input type="file" id="adKhz" accept=".khz"><div class="muted small">نسخة احتياطية أو ملف مزامنة من جوالك</div></div>
+      <input id="adPw" type="password" autocomplete="current-password" placeholder="كلمة سر الخزنة" required>
+      <button class="btn primary wide">فتح الخزنة</button>
+      <div class="err" id="adErr"></div></form>
+    <button type="button" class="btn ghost wide" id="adBack">رجوع</button></div>`;
+  let src = 'drive';
+  G.loadGis().catch(() => {});
+  $$('.seg button', L).forEach(b => b.onclick = () => {
+    src = b.dataset.src; $$('.seg button', L).forEach(x => x.classList.toggle('on', x === b));
+    $('#adDrive').hidden = src !== 'drive'; $('#adFile').hidden = src !== 'file';
+  });
+  $('#adBack').onclick = () => showLock();
+  $('#adCid').onchange = () => { const v = $('#adCid').value.trim(); if (CID_RE.test(v)) G.save({ clientId: v }).then(() => G.loadGis()).catch(() => {}); };
+  $('#adForm').onsubmit = async e => {
+    e.preventDefault();
+    const pw = $('#adPw').value, err = m => { busy(false); Vault.lock(); $('#adErr').textContent = m; };
+    try {
+      if (src === 'drive') {
+        const cid = $('#adCid').value.trim();
+        if (!CID_RE.test(cid)) return err('الـ Client ID لازم ينتهي بـ apps.googleusercontent.com');
+        G.cfg.clientId = cid; // بدون انتظار: نافذة Google لازم تفتح من الضغطة نفسها
+        await adoptFromDrive(pw);
+        await G.save({ clientId: cid });
+        busy(false); unlock();
+        try { await driveSync(); toast('وصلت خزنتك ✓'); route(); } catch (x) { toast(syncMsg(x)); }
+      } else {
+        const f = $('#adKhz').files[0]; if (!f) return err('اختر الملف');
+        busy('جاري فتح الخزنة…');
+        await adoptFromFile(f, pw);
+        busy(false); unlock();
+        await importBackup(f, false);
+      }
+    } catch (x) { console.warn(x); err(x.message === 'AUTH' ? 'انتهت جلسة Google، حاول مرة ثانية' : x.message); }
   };
 }
 async function withProgress(label, fn) {
@@ -269,6 +315,7 @@ async function renderHome() {
   const bt = byTopic(posts);
   app.innerHTML = `<header class="bar"><h1 class="brand">خزنتي</h1><div class="bar-actions">
       <button class="icon" data-act="lockNow" aria-label="قفل">${ic('lock')}</button>
+      ${G.ready() ? `<button class="icon sync-btn${G.pend ? ' pending' : ''}" data-act="syncNow" aria-label="مزامنة">${ic('sync')}</button>` : ''}
       <button class="icon" data-go="#/s" aria-label="الإعدادات">${ic('settings')}</button></div></header>
     <div class="searchbox">${ic('search')}<input id="q" type="search" placeholder="ابحث في مواضيعك ومنشوراتك"></div>
     ${remBox(posts)}
@@ -371,6 +418,7 @@ async function deletePost(p) {
   for (const it of [...(p.images || []), ...(p.videos || []), ...(p.files || [])]) await Store.delBlob(it.id);
   for (const im of p.images || []) await Store.delBlob(im.id + '_t');
   await Store.delPost(p.id);
+  if (p.reminder?.gcal) { await GCal.forget(p.id); GCal.kick(); }
 }
 async function deleteTopic(id) {
   const posts = await Store.postsOf(id);
@@ -662,6 +710,7 @@ async function renderSettings() {
         <div class="row"><button class="btn primary" data-act="exportBk">${ic('download')} تصدير نسخة</button>
         <button class="btn" data-act="importBk">استرجاع نسخة</button></div>
         <input type="file" id="bkFile" accept=".khz" hidden></section>
+      ${googleCard()}
       <section class="card"><h3>القفل</h3>
         <label>اقفل التطبيق إذا طلعت منه أكثر من
           <select id="lockMin">${[[0, 'لا تقفل (إلا عند إعادة الفتح)'], [1, 'دقيقة'], [2, 'دقيقتين'], [5, '5 دقائق'], [15, '15 دقيقة']]
@@ -760,6 +809,7 @@ async function init() {
   catch { document.body.classList.remove('locked'); app.innerHTML = '<div class="empty">المتصفح هذا ما يدعم التخزين. جرّب Chrome.</div>'; return; }
   S.lockMs = ((await getMeta('lockMin')) ?? 2) * 60000;
   S.postView = (await getMeta('postView')) || 'grid';
+  await G.load();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
   window.addEventListener('hashchange', route);
   if (location.hash.startsWith('#/share/')) route(); else showLock();

@@ -315,3 +315,21 @@ textarea{font:inherit;color:var(--text);background:var(--bg2);border:1px solid v
 .cal-box .btn.wide{margin:8px 0 2px}
 .cal-box .btn.ghost{width:100%}
 .steps{padding-inline-start:1.3em;margin:0 0 10px;line-height:1.9}
+
+/* المزامنة و Google */
+.warn{color:#ffc46b}.mt{margin-top:12px;display:block}
+.dlg.wide{max-width:560px}
+.dlg h4{margin:14px 0 4px;font-size:14px;color:var(--accent)}
+.cal-box a{color:var(--accent);text-decoration:underline}
+.copyline{display:flex;gap:8px;align-items:center;margin:6px 0;flex-wrap:wrap}
+.copyline code{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:4px 8px;font-size:12.5px;word-break:break-all}
+.seg{display:flex;background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:4px;margin:0 0 12px}
+.seg button{flex:1;padding:8px;border-radius:10px;font-size:14px;color:var(--muted)}
+.seg button.on{background:var(--card);color:var(--text)}
+#adForm{display:flex;flex-direction:column;gap:10px}
+.lock-box .btn.ghost.wide{margin-top:10px}
+.settings details{margin-top:10px}.settings details summary{cursor:pointer;color:var(--muted)}
+.settings ul{padding-inline-start:1.2em;margin:6px 0}
+.sync-btn{position:relative}
+.sync-btn.pending::after{content:'';position:absolute;top:6px;inset-inline-end:6px;width:9px;height:9px;border-radius:50%;background:#ffc46b}
+#adCid{letter-spacing:0;font-size:14px;text-align:left}
