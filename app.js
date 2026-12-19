@@ -8,13 +8,14 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString
 const app = $('#app');
 const S = { unlocked: false, started: false, dirty: false, editorHash: null, restoring: false, hiddenAt: 0, lockMs: 120000, ed: null, view: null };
 
-const COLORS = ['#c2412d', '#d9651b', '#c99a06', '#2f8f4e', '#138a7e', '#2a64c9', '#6b3fc4', '#9b2c6f', '#6d4c3d', '#3e4f5c'];
+const COLORS = ['#1f5c3a', '#8f3a18', '#4c1538', '#2b2f8f', '#174f8a', '#0f5f5a', '#5e3a12', '#7a2f4f', '#6b5300', '#353c47'];
 const TEXT_COLORS = ['#ff4d4d', '#ff9f1a', '#ffd400', '#2ecc71', '#1de9b6', '#3d8bff', '#a66bff', '#ff66b3', '#ffffff', '#9e9e9e', '#000000'];
 const HL_COLORS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#00bfa5', '#1e5eff', '#8e24aa', '#ec407a', 'transparent'];
 const SIZES = [{ v: '<h2>', l: 'عنوان كبير' }, { v: '<h3>', l: 'عنوان' }, { v: '<p>', l: 'نص عادي' }, { v: '2', l: 'صغير' }, { v: '5', l: 'كبير' }, { v: '6', l: 'كبير جداً' }];
 
 function fmtSize(b) { if (!b) return '0 B'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; const i = Math.min(4, Math.floor(Math.log(b) / Math.log(1024))); return (b / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + u[i]; }
 const fmtDate = t => new Date(t).toLocaleDateString('ar', { year: 'numeric', month: 'long', day: 'numeric', numberingSystem: 'latn', calendar: 'gregory' });
+const fmtShort = t => new Date(t).toLocaleDateString('ar', { month: 'short', day: 'numeric', numberingSystem: 'latn', calendar: 'gregory' });
 const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
 
 /* ---------- أيقونات ---------- */
@@ -44,6 +45,14 @@ const ICONS = {
   aright: '<line x1="21" y1="10" x2="7" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="21" y1="18" x2="7" y2="18"/>',
   acenter: '<line x1="18" y1="10" x2="6" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="18" y1="18" x2="6" y2="18"/>',
   aleft: '<line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  folderPlus: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  grid: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  rows: '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/>',
+  table: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+  maximize: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
   eraser: '<path d="M20 20H7L3 16l10-10 7 7-6 6"/><line x1="6" y1="11" x2="13" y2="18"/>',
 };
 const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -179,7 +188,7 @@ async function route() {
     S.dirty = false;
   }
   cleanupEditor(); releaseUrls();
-  $$('.viewer, dialog').forEach(x => x.remove());
+  $$('.viewer, dialog, .preview, .sheet-ov').forEach(x => x.remove()); S.fb = null;
   window.scrollTo(0, 0);
   const [, a, b, c] = location.hash.slice(1).split('/');
   try {
@@ -196,31 +205,41 @@ async function route() {
 }
 
 /* ---------- الرئيسية ---------- */
-const topicCard = (t, n) => `<a class="tcard" href="#/t/${t.id}" style="--c:${t.color}" data-l="${esc([...t.name][0] || '')}">
-  ${t.coverId ? `<div class="tcover" data-blob="${t.coverId}"></div>` : ''}
-  <div class="tbody"><div class="tname">${esc(t.name)}</div><div class="tmeta">${n} منشور</div></div></a>`;
+function topicCard(t, posts = []) {
+  const n = posts.length, last = posts[0];
+  const chips = `<div class="chips"><span class="chip2">${ic('file')} ${n} منشور</span>${last ? `<span class="chip2">${ic('clock')} ${fmtShort(last.updatedAt)}</span>` : ''}</div>`;
+  if (t.coverId) return `<a class="tcard cover" href="#/t/${t.id}" style="--c:${t.color}">
+      <img class="tc-img" data-blob="${t.coverId}" alt="">
+      <div class="tc-body"><div class="tc-name">${esc(t.name)}</div>${t.desc ? `<div class="tc-desc">${esc(t.desc)}</div>` : ''}${chips}</div></a>`;
+  return `<a class="tcard widget" href="#/t/${t.id}" style="--c:${t.color}">
+      <div class="w-head">${ic('folder', 'sm')}<span>${n ? `${n} منشور` : 'موضوع جديد'}</span></div>
+      <div class="w-name">${esc(t.name)}</div>${t.desc ? `<div class="w-desc">${esc(t.desc)}</div>` : ''}
+      ${n ? `<ul class="w-list">${posts.slice(0, 3).map(p => `<li>${esc(p.title || 'بدون عنوان')}</li>`).join('')}</ul>` : `<div class="w-empty">${ic('plus', 'sm')} ابدأ أول منشور</div>`}
+      ${last ? `<div class="w-foot">${ic('clock', 'sm')} آخر تحديث ${fmtShort(last.updatedAt)}</div>` : ''}</a>`;
+}
 
 function postCard(p, tname) {
   const img = p.images?.[0];
-  const snip = (p.text || '').slice(0, 140);
-  const badges = [[p.images?.length, 'image'], [p.videos?.length, 'video'], [p.links?.length, 'link'], [p.files?.length, 'file']]
-    .filter(x => x[0]).map(([n, i]) => `<span class="badge">${ic(i)}${n}</span>`).join('');
-  return `<a class="pcard" href="#/p/${p.id}">${img ? `<div class="pthumb" data-blob="${img.id}"></div>` : ''}
-    <div class="pinfo"><div class="ptitle">${p.pinned ? ic('pin', 'sm') : ''}<span>${esc(p.title || 'بدون عنوان')}</span></div>
+  const snip = (p.text || '').slice(0, 260);
+  const badges = [[p.images?.length, 'image'], [p.videos?.length, 'video'], [p.tables?.length, 'table'], [p.links?.length, 'link'], [p.files?.length, 'file']]
+    .filter(x => x[0]).map(([n, i]) => `<span class="chip2">${ic(i)}${n}</span>`).join('');
+  return `<a class="pcard" href="#/p/${p.id}">${img ? `<img class="pc-img" data-blob="${img.id}" alt="">` : ''}
+    <div class="pc-body"><div class="ptitle">${p.pinned ? ic('pin', 'sm') : ''}<span>${esc(p.title || 'بدون عنوان')}</span></div>
     ${snip ? `<div class="psnip">${esc(snip)}</div>` : ''}
-    <div class="pfoot">${badges}<span class="pdate">${tname ? esc(tname) + ' · ' : ''}${fmtDate(p.updatedAt)}</span></div></div></a>`;
+    <div class="chips">${badges}<span class="pdate">${tname ? esc(tname) + ' · ' : ''}${fmtShort(p.updatedAt)}</span></div></div></a>`;
 }
+const byTopic = posts => { const m = {}; for (const p of [...posts].sort((a, b) => b.updatedAt - a.updatedAt)) (m[p.topicId] = m[p.topicId] || []).push(p); return m; };
 
 async function renderHome() {
   const topics = (await DB.all('topics')).sort((x, y) => y.createdAt - x.createdAt);
   const posts = await DB.all('posts');
-  const cnt = {}; posts.forEach(p => { cnt[p.topicId] = (cnt[p.topicId] || 0) + 1; });
+  const bt = byTopic(posts);
   app.innerHTML = `<header class="bar"><h1 class="brand">خزنتي</h1><div class="bar-actions">
       <button class="icon" data-act="lockNow" aria-label="قفل">${ic('lock')}</button>
       <button class="icon" data-go="#/s" aria-label="الإعدادات">${ic('settings')}</button></div></header>
     <div class="searchbox">${ic('search')}<input id="q" type="search" placeholder="ابحث في مواضيعك ومنشوراتك"></div>
     <div id="results" hidden></div>
-    <main id="grid" class="grid">${topics.length ? topics.map(t => topicCard(t, cnt[t.id] || 0)).join('')
+    <main id="grid" class="masonry">${topics.length ? topics.map(t => topicCard(t, bt[t.id])).join('')
       : `<div class="empty big">${ic('image', 'xl')}<p>ما عندك مواضيع للحين.<br>ابدأ بأول موضوع وحط له صورة غلاف.</p></div>`}</main>
     <button class="fab" data-act="newTopic">${ic('plus')}<span>موضوع جديد</span></button>`;
   const q = $('#q'); let t;
@@ -230,12 +249,12 @@ function doSearch(q, topics, posts) {
   q = q.trim().toLowerCase();
   const R = $('#results'), G = $('#grid');
   if (!q) { R.hidden = true; G.hidden = false; return; }
-  const tn = Object.fromEntries(topics.map(t => [t.id, t.name]));
-  const tm = topics.filter(t => t.name.toLowerCase().includes(q));
-  const pm = posts.filter(p => [p.title, p.text, ...(p.links || []).flatMap(l => [l.title, l.url]), ...(p.files || []).map(f => f.name)]
+  const tn = Object.fromEntries(topics.map(t => [t.id, t.name])), bt = byTopic(posts);
+  const tm = topics.filter(t => (t.name + ' ' + (t.desc || '')).toLowerCase().includes(q));
+  const pm = posts.filter(p => [p.title, p.text, ...(p.links || []).flatMap(l => [l.title, l.url]), ...(p.files || []).map(f => f.name), ...(p.tables || []).map(x => x.name)]
     .join(' ').toLowerCase().includes(q));
-  R.innerHTML = ((tm.length ? `<h3 class="sec">المواضيع</h3><div class="grid">${tm.map(t => topicCard(t, posts.filter(p => p.topicId === t.id).length)).join('')}</div>` : '')
-    + (pm.length ? `<h3 class="sec">المنشورات</h3><div class="plist">${pm.map(p => postCard(p, tn[p.topicId])).join('')}</div>` : ''))
+  R.innerHTML = ((tm.length ? `<h3 class="sec">المواضيع</h3><div class="masonry">${tm.map(t => topicCard(t, bt[t.id])).join('')}</div>` : '')
+    + (pm.length ? `<h3 class="sec">المنشورات</h3><div class="masonry">${pm.map(p => postCard(p, tn[p.topicId])).join('')}</div>` : ''))
     || `<div class="empty">ما لقيت شي لـ «${esc(q)}»</div>`;
   R.hidden = false; G.hidden = true; hydrate(R);
 }
@@ -244,13 +263,19 @@ function doSearch(q, topics, posts) {
 async function renderTopic(id) {
   const t = await DB.get('topics', id);
   if (!t) return go('#/', true);
-  const posts = (await DB.byIndex('posts', 'topicId', id)).sort((a, b) => (b.pinned - a.pinned) || (b.updatedAt - a.updatedAt));
+  const posts = (await DB.byIndex('posts', 'topicId', id)).sort((a, b) => b.updatedAt - a.updatedAt);
+  const pinned = posts.filter(p => p.pinned), rest = posts.filter(p => !p.pinned);
+  const list = S.postView === 'list';
   app.innerHTML = `<div class="thero" style="--c:${t.color}">
       ${t.coverId ? `<div class="hero-img" data-blob="${t.coverId}"></div><div class="hero-shade"></div>` : ''}
       <header class="bar over"><button class="icon" data-go="#/" aria-label="رجوع">${ic('back')}</button>
-        <div class="bar-actions"><button class="icon" data-act="editTopic" data-id="${t.id}" aria-label="تعديل">${ic('edit')}</button></div></header>
-      <h1 class="hero-title">${esc(t.name)}</h1><div class="hero-meta">${posts.length} منشور</div></div>
-    <main class="plist">${posts.length ? posts.map(p => postCard(p)).join('') : `<div class="empty">ما فيه منشورات هنا للحين.</div>`}</main>
+        <div class="bar-actions"><button class="icon" data-act="toggleView" aria-label="طريقة العرض">${ic(list ? 'grid' : 'rows')}</button>
+        <button class="icon" data-act="editTopic" data-id="${t.id}" aria-label="تعديل">${ic('edit')}</button></div></header>
+      <h1 class="hero-title">${esc(t.name)}</h1>${t.desc ? `<div class="hero-desc">${esc(t.desc)}</div>` : ''}<div class="hero-meta">${posts.length} منشور</div></div>
+    ${!posts.length ? `<div class="empty">ما فيه منشورات هنا للحين.</div>` : ''}
+    ${pinned.length ? `<h3 class="sec pad">${ic('pin', 'sm')} مثبّتة</h3><div class="masonry${list ? ' list' : ''}">${pinned.map(p => postCard(p)).join('')}</div>` : ''}
+    ${pinned.length && rest.length ? `<h3 class="sec pad">الباقي</h3>` : ''}
+    ${rest.length ? `<div class="masonry${list ? ' list' : ''}">${rest.map(p => postCard(p)).join('')}</div>` : ''}
     <a class="fab" href="#/e/new/${t.id}">${ic('plus')}<span>منشور جديد</span></a>`;
 }
 
@@ -264,6 +289,7 @@ function topicDialog(t) {
       <span class="cp-label">${ic('image')} صورة الغلاف</span></div>
     <button type="button" class="btn sm ghost" id="cpRemove" ${t.coverId ? '' : 'hidden'}>إزالة الغلاف</button>
     <label>اسم الموضوع<input id="tName" required maxlength="80" value="${esc(t.name)}" placeholder="مثلاً: ذكريات الطفولة"></label>
+    <label>وصف قصير (اختياري)<textarea id="tDesc" rows="2" maxlength="200" placeholder="يظهر تحت الاسم في البطاقة">${esc(t.desc || '')}</textarea></label>
     <div class="lbl">اللون</div>
     <div class="swatches" id="tColors">${COLORS.map(c => `<button type="button" class="sw ${c === t.color ? 'on' : ''}" style="background:${c}" data-c="${c}" aria-label="لون"></button>`).join('')}</div>
     <div class="dlg-actions">${!isNew ? `<button type="button" class="btn danger ghost" id="tDel">${ic('trash')} حذف</button>` : ''}
@@ -291,6 +317,7 @@ function topicDialog(t) {
   $('form', d).onsubmit = async e => {
     e.preventDefault();
     t.name = $('#tName', d).value.trim(); if (!t.name) return;
+    t.desc = $('#tDesc', d).value.trim();
     busy('جاري الحفظ…');
     try {
       if ((newCover || removeCover) && t.coverId) { await DB.del('blobs', t.coverId); t.coverId = null; }
@@ -328,7 +355,7 @@ async function renderPost(id) {
   if (!p) return go('#/', true);
   const t = await DB.get('topics', p.topicId);
   S.view = p;
-  const vids = p.videos || [], links = p.links || [], files = p.files || [], imgs = p.images || [];
+  const vids = p.videos || [], links = p.links || [], files = p.files || [], imgs = p.images || [], tables = p.tables || [];
   app.innerHTML = `<header class="bar"><button class="icon" data-go="#/t/${p.topicId}" aria-label="رجوع">${ic('back')}</button><div class="bar-actions">
       <button class="icon ${p.pinned ? 'on' : ''}" data-act="pinPost" data-id="${p.id}" aria-label="تثبيت">${ic('pin')}</button>
       <button class="icon" data-act="print" aria-label="حفظ PDF">${ic('printer')}</button>
@@ -347,11 +374,15 @@ async function renderPost(id) {
           <button class="btn sm" data-act="dlBlob" data-id="${v.id}" data-name="${esc(v.name)}">${ic('download')} تحميل</button></div></div>`).join('')}` : ''}
       ${links.length ? `<h3 class="sec">${ic('link')} الروابط</h3><div class="links">${links.map(l => `<a class="linkrow" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${ic('link')}
           <div><div class="lt">${esc(l.title || hostOf(l.url))}</div><div class="lu" dir="ltr">${esc(l.url)}</div></div>${ic('external')}</a>`).join('')}</div>` : ''}
-      ${files.length ? `<h3 class="sec">${ic('file')} الملفات</h3><div class="files">${files.map(f => `<div class="filerow">${ic('file')}
-          <div class="fmeta"><div class="lt">${esc(f.name)}</div><div class="lu">${fmtSize(f.size)}</div></div>
-          <button class="btn sm" data-act="openBlob" data-id="${f.id}">فتح</button>
-          <button class="icon sm" data-act="dlBlob" data-id="${f.id}" data-name="${esc(f.name)}" aria-label="تحميل">${ic('download')}</button></div>`).join('')}</div>` : ''}
+      ${tables.length ? `<h3 class="sec">${ic('table')} الجداول</h3>${tables.map((tb, i) => `<div class="tblock">
+          <div class="tb-head"><span class="lt">${esc(tb.name)}</span><span class="lu">${tb.rows}×${tb.cols}</span><span class="grow"></span>
+          <button class="icon sm" data-act="viewTable" data-i="${i}" aria-label="تكبير">${ic('maximize')}</button>
+          <button class="icon sm" data-act="xlsTable" data-i="${i}" aria-label="تصدير Excel">${ic('download')}</button></div>
+          <div class="tb-scroll">${sheetHTML(tb)}</div></div>`).join('')}
+        ${tables.length > 1 ? `<button class="btn sm" data-act="xlsAll">${ic('download')} كل الجداول في ملف Excel واحد</button>` : ''}` : ''}
+      ${files.length || (p.folders || []).length ? `<h3 class="sec">${ic('folder')} الملفات</h3><div id="fb"></div>` : ''}
     </article>`;
+  if ($('#fb')) mountFB($('#fb'), p, false);
 }
 
 function openViewer(list, i) {
@@ -397,11 +428,11 @@ async function renderEditor(pid, topicId) {
   let p;
   if (pid === 'new') {
     if (!topicId || !(await DB.get('topics', topicId))) return go('#/', true);
-    p = { id: uid(), topicId, title: '', html: '', text: '', images: [], videos: [], files: [], links: [], pinned: false, createdAt: Date.now(), updatedAt: Date.now() };
+    p = { id: uid(), topicId, title: '', html: '', text: '', images: [], videos: [], files: [], links: [], tables: [], folders: [], pinned: false, createdAt: Date.now(), updatedAt: Date.now() };
   } else {
     const rec = await DB.get('posts', pid); if (!rec) return go('#/', true);
     p = structuredClone(rec);
-    for (const k of ['images', 'videos', 'files', 'links']) p[k] = p[k] || [];
+    for (const k of ['images', 'videos', 'files', 'links', 'tables', 'folders']) p[k] = p[k] || [];
   }
   const topics = (await DB.all('topics')).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   S.ed = { p, isNew: pid === 'new', removed: [], tmp: [], range: null };
@@ -421,9 +452,18 @@ async function renderEditor(pid, topicId) {
         <div class="link-add"><input id="lnUrl" type="url" inputmode="url" placeholder="الصق الرابط هنا" dir="ltr">
         <input id="lnTitle" placeholder="اسم الرابط (اختياري)"><button class="btn sm" data-act="addLink">${ic('plus')} إضافة</button></div>
         <div id="att-links" class="att-rows"></div></section>
-      ${attSection('files', 'file', 'الملفات', '')}
+      <section class="att"><div class="att-head"><span>${ic('table')} الجداول</span><div class="row0">
+        <button class="btn sm" data-act="importTable">${ic('upload')} استيراد</button>
+        <button class="btn sm" data-act="addTable">${ic('plus')} جدول</button></div></div>
+        <div id="att-tables" class="att-rows"></div><input type="file" id="tblFile" accept=".xlsx,.xls,.ods,.csv,.tsv" hidden></section>
+      <section class="att"><div class="att-head"><span>${ic('folder')} الملفات والمجلدات</span><div class="row0">
+        <button class="icon sm" data-act="fbNewDir" aria-label="مجلد جديد">${ic('folderPlus')}</button>
+        <button class="btn sm" data-act="fbAddDir">${ic('folder')} مجلد</button>
+        <button class="btn sm" data-act="pick" data-kind="files" data-accept="">${ic('plus')} ملفات</button></div></div>
+        <div id="fb"></div></section>
     </div>
-    <input type="file" id="picker" hidden multiple>`;
+    <input type="file" id="picker" hidden multiple><input type="file" id="dirPicker" hidden webkitdirectory multiple>`;
+  mountFB($('#fb'), p, true);
   renderAtt();
   document.execCommand('defaultParagraphSeparator', false, 'p');
   const body = $('#edBody'), mark = () => { S.dirty = true; };
@@ -438,6 +478,18 @@ async function renderEditor(pid, topicId) {
   $('#tb').addEventListener('click', onToolbar);
   $('#pop').addEventListener('click', onPop);
   $('#picker').onchange = onPick;
+  $('#dirPicker').onchange = e => {
+    for (const f of e.target.files) {
+      const rel = f.webkitRelativePath || f.name;
+      p.files.push({ id: uid(), name: f.name, type: f.type, size: f.size, path: joinPath(S.fb.cwd, parentOf(rel)), file: f });
+    }
+    S.dirty = true; renderFB(); if (e.target.files.length) toast(`انضاف ${e.target.files.length} ملف`);
+  };
+  $('#tblFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try { busy('جاري الاستيراد…'); const ts = await importTables(f); p.tables.push(...ts); S.dirty = true; renderAtt(); toast(`انضاف ${ts.length} جدول`); }
+    catch (err) { toast('ما قدرت أقرأ الملف: ' + err.message); } finally { busy(false); e.target.value = ''; }
+  };
   if (S.ed.isNew) $('#edTitle').focus();
 }
 function cleanupEditor() { if (S.ed) { S.ed.tmp.forEach(u => URL.revokeObjectURL(u)); S.ed = null; } }
@@ -496,7 +548,7 @@ function renderAtt() {
   const p = S.ed.p;
   $('#att-images').innerHTML = p.images.map((im, i) => `<div class="att-img"><img ${im.file ? `src="${tmpUrl(im)}"` : `data-blob="${im.id}"`} alt="">
     <button class="x" data-act="rmAtt" data-kind="images" data-i="${i}" aria-label="حذف">${ic('x')}</button></div>`).join('');
-  for (const k of ['videos', 'files']) {
+  for (const k of ['videos']) {
     $('#att-' + k).innerHTML = p[k].map((f, i) => `<div class="filerow">${ic(k === 'videos' ? 'video' : 'file')}
       <div class="fmeta"><div class="lt">${esc(f.name)}</div><div class="lu">${fmtSize(f.size)}${f.file ? ' · جديد' : ''}</div></div>
       <button class="icon sm" data-act="rmAtt" data-kind="${k}" data-i="${i}" aria-label="حذف">${ic('x')}</button></div>`).join('');
@@ -504,11 +556,15 @@ function renderAtt() {
   $('#att-links').innerHTML = p.links.map((l, i) => `<div class="filerow">${ic('link')}
     <div class="fmeta"><div class="lt">${esc(l.title || hostOf(l.url))}</div><div class="lu" dir="ltr">${esc(l.url)}</div></div>
     <button class="icon sm" data-act="rmAtt" data-kind="links" data-i="${i}" aria-label="حذف">${ic('x')}</button></div>`).join('');
+  $('#att-tables').innerHTML = p.tables.map((t, i) => `<div class="filerow" data-act="editTable" data-i="${i}">${ic('table')}
+    <div class="fmeta"><div class="lt">${esc(t.name)}</div><div class="lu">${t.rows} صف × ${t.cols} عمود · اضغط للتعديل</div></div>
+    <button class="icon sm" data-act="rmAtt" data-kind="tables" data-i="${i}" aria-label="حذف">${ic('x')}</button></div>`).join('');
+  renderFB();
   hydrate($('.editor'));
 }
 function onPick(e) {
   const kind = e.target.dataset.kind;
-  for (const f of e.target.files) S.ed.p[kind].push({ id: uid(), name: f.name, type: f.type, size: f.size, file: f });
+  for (const f of e.target.files) S.ed.p[kind].push({ id: uid(), name: f.name, type: f.type, size: f.size, file: f, ...(kind === 'files' ? { path: S.fb.cwd } : {}) });
   S.dirty = true; renderAtt();
 }
 async function edSave() {
@@ -518,7 +574,7 @@ async function edSave() {
   const text = body.innerText.replace(/\u00a0/g, ' ').trim();
   p.html = (text || body.querySelector('li,hr')) ? body.innerHTML : '';
   p.text = text;
-  const n = p.images.length + p.videos.length + p.files.length + p.links.length;
+  const n = p.images.length + p.videos.length + p.files.length + p.links.length + p.tables.length;
   if (!p.title && !text && !n) return toast('المنشور فاضي. اكتب شي أو أضف مرفق');
   if (!p.title) p.title = text.split('\n')[0].slice(0, 60) || 'بدون عنوان';
   const pending = [...p.images, ...p.videos, ...p.files].filter(x => x.file);
@@ -651,7 +707,8 @@ const ACT = {
   pick: a => { const pk = $('#picker'); pk.accept = a.dataset.accept; pk.dataset.kind = a.dataset.kind; pk.value = ''; pk.click(); },
   rmAtt: a => {
     const { kind, i } = a.dataset; const [it] = S.ed.p[kind].splice(+i, 1);
-    if (it && !it.file && kind !== 'links') S.ed.removed.push(it.id);
+    if (kind === 'tables' && !confirm(`تحذف الجدول «${it.name}»؟`)) { S.ed.p.tables.splice(+i, 0, it); return; }
+    if (it && !it.file && kind !== 'links' && kind !== 'tables') S.ed.removed.push(it.id);
     S.dirty = true; renderAtt();
   },
   addLink: () => {
@@ -666,6 +723,18 @@ const ACT = {
   edSave: () => edSave(),
   persist: async () => { const ok = await navigator.storage?.persist?.(); toast(ok ? 'تمت الحماية ✓' : 'المتصفح رفض. ثبّت التطبيق على الشاشة الرئيسية أول'); route(); },
   exportBk: () => exportBackup(),
+  toggleView: async () => { S.postView = S.postView === 'list' ? 'grid' : 'list'; await setMeta('postView', S.postView); route(); },
+  addTable: () => openSheetEditor(newTable('جدول ' + (S.ed.p.tables.length + 1)), t => { S.ed.p.tables.push(t); S.dirty = true; renderAtt(); }),
+  editTable: a => { const i = +a.dataset.i; openSheetEditor(S.ed.p.tables[i], t => { S.ed.p.tables[i] = t; S.dirty = true; renderAtt(); }); },
+  importTable: () => $('#tblFile').click(),
+  viewTable: a => {
+    const tb = S.view.tables[+a.dataset.i], ov = document.createElement('div'); ov.className = 'preview';
+    ov.innerHTML = `<header class="bar"><button class="icon" data-pv="x">${ic('x')}</button><div class="pv-title"><div class="lt">${esc(tb.name)}</div></div><span class="icon"></span></header><div class="pv-body"><div class="pv-table">${sheetHTML(tb)}</div></div>`;
+    ov.onclick = e => { if (e.target.closest('[data-pv="x"]')) ov.remove(); };
+    document.body.append(ov);
+  },
+  xlsTable: a => { const tb = S.view.tables[+a.dataset.i]; exportXLSX([tb], tb.name); },
+  xlsAll: () => exportXLSX(S.view.tables, S.view.title),
   importBk: () => $('#bkFile').click(),
 };
 document.addEventListener('click', e => {
@@ -681,6 +750,7 @@ document.addEventListener('click', e => {
   try { await DB.open(); }
   catch { document.body.classList.remove('locked'); app.innerHTML = '<div class="empty">المتصفح هذا ما يدعم التخزين. جرّب Chrome.</div>'; return; }
   S.lockMs = ((await getMeta('lockMin')) ?? 2) * 60000;
+  S.postView = (await getMeta('postView')) || 'grid';
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
   window.addEventListener('hashchange', route);
   showLock();
