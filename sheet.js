@@ -87,6 +87,7 @@ function evalFormula(src, get) {
       if (isOp(':')) {
         p++; const t2 = tk[p++]; if (!t2 || t2.t !== 'ref') throw new Error('نطاق غير صحيح');
         const [r1, c1] = parseRef(t.v), [r2, c2] = parseRef(t2.v), range = [];
+        if ((Math.abs(r2 - r1) + 1) * (Math.abs(c2 - c1) + 1) > 200000) throw new Error('#نطاق كبير');
         for (let r = Math.min(r1, r2); r <= Math.max(r1, r2); r++) for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c++) range.push(get(ref(r, c)));
         return { range };
       }

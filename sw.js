@@ -1,6 +1,6 @@
 // يخزّن واجهة التطبيق فقط عشان يفتح بدون نت. بياناتك ما تمر من هنا أبداً.
-const V = 'khaznati-v2';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'sheet.js', 'files.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const V = 'khaznati-v3';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'sheet.js', 'files.js', 'remind.js', 'share.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)));
@@ -20,4 +20,14 @@ self.addEventListener('fetch', e => {
       .then(r => { const cp = r.clone(); caches.open(V).then(c => c.put(req, cp)); return r; })
       .catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('index.html')))
   );
+});
+
+// الضغط على إشعار التنبيه يفتح المنشور
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = new URL(e.notification.data?.url || './', self.registration.scope).href;
+  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
+    for (const c of cs) if ('focus' in c) { if (c.navigate) c.navigate(url).catch(() => {}); return c.focus(); }
+    return clients.openWindow(url);
+  }));
 });

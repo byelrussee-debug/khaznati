@@ -277,3 +277,27 @@ textarea{font:inherit;color:var(--text);background:var(--bg2);border:1px solid v
 .pv-none .ext,.pv-audio .ext{width:70px;height:84px;font-size:16px}
 .sh-wrap{scroll-padding-inline-start:48px;scroll-padding-top:36px}
 @media(max-width:600px){.sheet td{min-width:64px;padding:6px 8px}.sheet.ed input{width:96px}}
+
+/* التنبيهات */
+.chip2.rem{background:#2e3b55;color:#cfe0ff}
+.chip2.rem.due{background:#5a1f1f;color:#ffd0d0}
+.rem-box{margin:0 12px 16px;background:linear-gradient(135deg,#24324f,#1e2433);border:1px solid #ffffff14;border-radius:22px;padding:14px}
+.rem-h{display:flex;align-items:center;gap:8px;font-weight:800;margin-bottom:8px}
+.rem-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #ffffff12}
+.rem-row:first-of-type{border-top:0}
+.rem-row a{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.note-box{background:#262626;border-radius:16px;padding:12px;margin-top:12px}
+.note-box p{margin:6px 0}
+.ok{color:#7ee2a8}.small{font-size:12.5px}
+/* المشاركة */
+.share-sec{border-top:1px solid var(--line);padding:12px 0}
+.share-sec:first-of-type{border-top:0;padding-top:0}
+.share-sec .lbl{display:flex;align-items:center;gap:6px;margin:0 0 8px}
+.share-sec .btn.wide{margin-top:6px}
+.chk{display:flex!important;flex-direction:row!important;align-items:center;gap:8px;margin:6px 0!important;font-weight:500!important}
+.chk input{width:20px;height:20px;accent-color:var(--accent)}
+#shPass{margin:4px 0}
+#shUrl{font-size:12px;margin-top:8px;word-break:break-all}
+.share-foot{color:var(--muted);font-size:13px;text-align:center;margin-top:30px;padding-top:14px;border-top:1px solid var(--line)}
+.share-pass{margin:60px auto;padding:0 20px}
+.dlg{max-height:90vh;overflow:auto}

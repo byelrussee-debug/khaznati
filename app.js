@@ -53,6 +53,10 @@ const ICONS = {
   table: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
   maximize: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   eraser: '<path d="M20 20H7L3 16l10-10 7 7-6 6"/><line x1="6" y1="11" x2="13" y2="18"/>',
 };
 const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -171,7 +175,8 @@ async function showLock() {
 function unlock() {
   S.unlocked = true; document.body.classList.remove('locked');
   const L = $('#lock'); L.hidden = true; L.innerHTML = '';
-  if (!S.started) { S.started = true; navigator.storage?.persist?.(); route(); }
+  if (!S.started || location.hash.startsWith('#/share/') || !app.innerHTML) { S.started = true; navigator.storage?.persist?.(); route(); }
+  setTimeout(() => typeof checkReminders === 'function' && checkReminders(), 1000);
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) S.hiddenAt = Date.now();
@@ -181,8 +186,9 @@ document.addEventListener('visibilitychange', () => {
 /* ---------- التنقل ---------- */
 const go = (h, replace) => (replace ? location.replace(h) : (location.hash = h));
 async function route() {
-  if (!S.unlocked) return;
   if (S.restoring) { S.restoring = false; return; }
+  const share = location.hash.startsWith('#/share/');
+  if (!S.unlocked && !share) { if ($('#lock').hidden) { app.innerHTML = ''; showLock(); } return; }
   if (S.dirty && location.hash !== S.editorHash) {
     if (!confirm('عندك تعديلات ما حفظتها. تبي تتركها؟')) { S.restoring = true; location.hash = S.editorHash; return; }
     S.dirty = false;
@@ -192,6 +198,7 @@ async function route() {
   window.scrollTo(0, 0);
   const [, a, b, c] = location.hash.slice(1).split('/');
   try {
+    if (share) return await renderShare(location.hash.slice(8));
     if (a === 't') await renderTopic(b);
     else if (a === 'p') await renderPost(b);
     else if (a === 'e') await renderEditor(b, c);
@@ -226,7 +233,7 @@ function postCard(p, tname) {
   return `<a class="pcard" href="#/p/${p.id}">${img ? `<img class="pc-img" data-blob="${img.id}" alt="">` : ''}
     <div class="pc-body"><div class="ptitle">${p.pinned ? ic('pin', 'sm') : ''}<span>${esc(p.title || 'بدون عنوان')}</span></div>
     ${snip ? `<div class="psnip">${esc(snip)}</div>` : ''}
-    <div class="chips">${badges}<span class="pdate">${tname ? esc(tname) + ' · ' : ''}${fmtShort(p.updatedAt)}</span></div></div></a>`;
+    <div class="chips">${remChip(p.reminder)}${badges}<span class="pdate">${tname ? esc(tname) + ' · ' : ''}${fmtShort(p.updatedAt)}</span></div></div></a>`;
 }
 const byTopic = posts => { const m = {}; for (const p of [...posts].sort((a, b) => b.updatedAt - a.updatedAt)) (m[p.topicId] = m[p.topicId] || []).push(p); return m; };
 
@@ -238,6 +245,7 @@ async function renderHome() {
       <button class="icon" data-act="lockNow" aria-label="قفل">${ic('lock')}</button>
       <button class="icon" data-go="#/s" aria-label="الإعدادات">${ic('settings')}</button></div></header>
     <div class="searchbox">${ic('search')}<input id="q" type="search" placeholder="ابحث في مواضيعك ومنشوراتك"></div>
+    ${remBox(posts)}
     <div id="results" hidden></div>
     <main id="grid" class="masonry">${topics.length ? topics.map(t => topicCard(t, bt[t.id])).join('')
       : `<div class="empty big">${ic('image', 'xl')}<p>ما عندك مواضيع للحين.<br>ابدأ بأول موضوع وحط له صورة غلاف.</p></div>`}</main>
@@ -358,13 +366,14 @@ async function renderPost(id) {
   const vids = p.videos || [], links = p.links || [], files = p.files || [], imgs = p.images || [], tables = p.tables || [];
   app.innerHTML = `<header class="bar"><button class="icon" data-go="#/t/${p.topicId}" aria-label="رجوع">${ic('back')}</button><div class="bar-actions">
       <button class="icon ${p.pinned ? 'on' : ''}" data-act="pinPost" data-id="${p.id}" aria-label="تثبيت">${ic('pin')}</button>
-      <button class="icon" data-act="print" aria-label="حفظ PDF">${ic('printer')}</button>
+      <button class="icon ${p.reminder && !p.reminder.done ? 'on' : ''}" data-act="remind" data-id="${p.id}" aria-label="تنبيه">${ic('bell')}</button>
+      <button class="icon" data-act="share" data-id="${p.id}" aria-label="مشاركة">${ic('share')}</button>
       <button class="icon" data-go="#/e/${p.id}" aria-label="تعديل">${ic('edit')}</button>
       <button class="icon danger" data-act="delPost" data-id="${p.id}" aria-label="حذف">${ic('trash')}</button></div></header>
     <article class="post">
       <h1 class="post-title">${esc(p.title || 'بدون عنوان')}</h1>
       <div class="pmeta"><a href="#/t/${p.topicId}" class="chip" style="--c:${t?.color || '#444'}">${esc(t?.name || '')}</a>
-        <span>${fmtDate(p.createdAt)}</span>${p.updatedAt - p.createdAt > 60000 ? `<span>· عُدّل ${fmtDate(p.updatedAt)}</span>` : ''}</div>
+        ${remChip(p.reminder)}<span>${fmtDate(p.createdAt)}</span>${p.updatedAt - p.createdAt > 60000 ? `<span>· عُدّل ${fmtDate(p.updatedAt)}</span>` : ''}</div>
       ${imgs.length ? `<div class="gallery g${Math.min(imgs.length, 4)}">${imgs.map((im, i) => `<img data-blob="${im.id}" data-act="viewImg" data-i="${i}" alt="">`).join('')}</div>` : ''}
       ${p.html ? `<div class="rich" id="viewRich">${p.html}</div>` : ''}
       ${vids.length ? `<h3 class="sec">${ic('video')} الفيديوهات</h3>${vids.map(v => `<div class="vid">
@@ -388,7 +397,7 @@ async function renderPost(id) {
 function openViewer(list, i) {
   const v = document.createElement('div'); v.className = 'viewer'; document.body.append(v);
   const show = async () => {
-    v.innerHTML = `<img src="${await blobUrl(list[i].id)}" alt="">
+    v.innerHTML = `<img src="${list[i].src || await blobUrl(list[i].id)}" alt="">
       <button class="icon vx" data-v="x" aria-label="إغلاق">${ic('x')}</button>
       <button class="icon vdl" data-v="d" aria-label="تحميل">${ic('download')}</button>
       ${list.length > 1 ? `<button class="icon vprev" data-v="p">${ic('back')}</button><button class="icon vnext" data-v="n">${ic('fwd')}</button><div class="vcount">${i + 1} / ${list.length}</div>` : ''}`;
@@ -398,7 +407,7 @@ function openViewer(list, i) {
     const k = e.target.closest('[data-v]')?.dataset.v;
     if (!k) { if (e.target === v) v.remove(); return; }
     if (k === 'x') v.remove(); else if (k === 'p') step(-1); else if (k === 'n') step(1);
-    else if (k === 'd') { const r = await DB.get('blobs', list[i].id); download(r.blob, list[i].name || 'image.jpg'); }
+    else if (k === 'd') { const b = list[i].src ? await (await fetch(list[i].src)).blob() : (await DB.get('blobs', list[i].id))?.blob; if (b) download(b, list[i].name || 'image.jpg'); }
   };
   let sx = 0;
   v.addEventListener('touchstart', e => { sx = e.touches[0].clientX; }, { passive: true });
@@ -746,12 +755,13 @@ document.addEventListener('click', e => {
 });
 
 /* ---------- التشغيل ---------- */
-(async function init() {
+async function init() {
   try { await DB.open(); }
   catch { document.body.classList.remove('locked'); app.innerHTML = '<div class="empty">المتصفح هذا ما يدعم التخزين. جرّب Chrome.</div>'; return; }
   S.lockMs = ((await getMeta('lockMin')) ?? 2) * 60000;
   S.postView = (await getMeta('postView')) || 'grid';
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
   window.addEventListener('hashchange', route);
-  showLock();
-})();
+  if (location.hash.startsWith('#/share/')) route(); else showLock();
+}
+window.addEventListener('DOMContentLoaded', init);
