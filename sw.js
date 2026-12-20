@@ -1,6 +1,6 @@
 // يخزّن واجهة التطبيق فقط عشان يفتح بدون نت. بياناتك ما تمر من هنا أبداً.
-const V = 'khaznati-v6';
-const SHELL = ['./', 'index.html', 'styles.css?v=6', 'app.js?v=6', 'sheet.js?v=6', 'files.js?v=6', 'remind.js?v=6', 'share.js?v=6', 'vault.js?v=6', 'google.js?v=6', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const V = 'khaznati-v7';
+const SHELL = ['./', 'index.html', 'styles.css?v=7', 'app.js?v=7', 'sheet.js?v=7', 'files.js?v=7', 'remind.js?v=7', 'share.js?v=7', 'vault.js?v=7', 'google.js?v=7', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)));

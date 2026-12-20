@@ -69,7 +69,7 @@ const Store = {
   posts() { return this._all('posts'); },
   post(id) { return this._get('posts', id); },
   async postsOf(tid) { return (await this.posts()).filter(p => p.topicId === tid); },
-  async putPost(p) { await this._put('posts', p); await syncRem(p.id, p.reminder); if (p.reminder?.gcal && typeof GCal !== 'undefined') GCal.kick(); },
+  async putPost(p) { await this._put('posts', p); await syncRem(p.id, p.reminder); },
   async delPost(id) { await DB.del('posts', id); await syncRem(id, null); await Sync.tomb('posts:' + id); },
   async putBlob(id, blob, onProg) {
     const n = Math.max(1, Math.ceil(blob.size / CHUNK));

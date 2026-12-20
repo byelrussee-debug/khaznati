@@ -418,7 +418,6 @@ async function deletePost(p) {
   for (const it of [...(p.images || []), ...(p.videos || []), ...(p.files || [])]) await Store.delBlob(it.id);
   for (const im of p.images || []) await Store.delBlob(im.id + '_t');
   await Store.delPost(p.id);
-  if (p.reminder?.gcal) { await GCal.forget(p.id); GCal.kick(); }
 }
 async function deleteTopic(id) {
   const posts = await Store.postsOf(id);

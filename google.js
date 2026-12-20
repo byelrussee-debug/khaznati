@@ -1,12 +1,11 @@
 'use strict';
-/* ربط Google: تقويم Google (موعد يتحدّث وينحذف تلقائي) + مزامنة مشفّرة عبر Google Drive.
+/* ربط Google: مزامنة مشفّرة عبر Google Drive.
    - الدخول بحسابك أنت ومن متصفحك مباشرة (Google Identity Services). ما فيه سيرفر وسيط.
    - Drive: مجلد مخفي خاص بالتطبيق (appDataFolder)، ما يطلع في ملفاتك وما يقدر يشوفه غير هذا التطبيق.
-     اللي ينرفع هناك مشفّر بالكامل بنفس مفتاح خزنتك. Google نفسه يشوف بيانات مشفّرة بس.
-   - التقويم: بس عنوان المنشور ووقت التنبيه. */
+     اللي ينرفع هناك مشفّر بالكامل بنفس مفتاح خزنتك. Google نفسه يشوف بيانات مشفّرة بس. */
 
 const G = {
-  SCOPES: 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/calendar.events',
+  SCOPES: 'https://www.googleapis.com/auth/drive.appdata',
   tok: null, exp: 0, cfg: {}, _gis: null,
   async load() { this.cfg = (await getMeta('gcfg')) || {}; if (this.cfg.clientId) this.loadGis().catch(() => {}); },
   async save(patch) { Object.assign(this.cfg, patch); await setMeta('gcfg', this.cfg); },
@@ -31,7 +30,7 @@ const G = {
           client_id: this.cfg.clientId, scope: this.SCOPES,
           callback: r => {
             if (r.error) return rej(new Error(r.error === 'access_denied' ? 'ما سمحت للتطبيق' : r.error));
-            if (!google.accounts.oauth2.hasGrantedAllScopes(r, ...this.SCOPES.split(' '))) return rej(new Error('لازم توافق على التقويم و Drive كلهم'));
+            if (!google.accounts.oauth2.hasGrantedAllScopes(r, ...this.SCOPES.split(' '))) return rej(new Error('لازم توافق على Drive'));
             this.tok = r.access_token; this.exp = Date.now() + (r.expires_in || 3600) * 1000;
             if (!this.cfg.linked) this.save({ linked: true });
             res(this.tok);
@@ -56,62 +55,6 @@ const G = {
     return r;
   },
   unlink() { try { if (this.tok) google.accounts.oauth2.revoke(this.tok); } catch { /* */ } this.tok = null; return this.save({ linked: false }); },
-};
-
-/* ---------- تقويم Google ---------- */
-const CAL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
-const GCal = {
-  // معرّف ثابت لكل منشور: نفس الموعد يتحدّث بدل ما يتكرر
-  eid: id => 'khz' + [...TE.encode(id)].map(b => b.toString(16).padStart(2, '0')).join(''),
-  sig: p => JSON.stringify([p.title, p.reminder?.at, p.reminder?.repeat, p.reminder?.before || 0]),
-  body(p) {
-    const r = p.reminder, tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    const ov = [{ method: 'popup', minutes: 0 }];
-    if (+r.before) ov.push({ method: 'popup', minutes: +r.before });
-    return {
-      summary: p.title, description: 'موعد مهم من خزنتي', status: 'confirmed', colorId: '11',
-      start: { dateTime: new Date(r.at).toISOString(), timeZone: tz },
-      end: { dateTime: new Date(r.at + 30 * 60000).toISOString(), timeZone: tz },
-      recurrence: r.repeat && r.repeat !== 'none' ? ['RRULE:FREQ=' + RRULE[r.repeat]] : [],
-      reminders: { useDefault: false, overrides: ov },
-    };
-  },
-  async put(p) {
-    const id = this.eid(p.id), b = this.body(p);
-    const r = await G.api(`${CAL}/${id}`, { method: 'PUT', json: b, ok: [404] });
-    if (r.status === 404) await G.api(CAL, { method: 'POST', json: { ...b, id } });
-  },
-  async del(postId) { await G.api(`${CAL}/${this.eid(postId)}`, { method: 'DELETE', ok: [404, 410] }); },
-  async pending() {
-    const dels = (await getMeta('gcalDel')) || [];
-    const ups = (await Store.posts()).filter(p => p.reminder?.gcal && !p.reminder.done && p.reminder.gsig !== this.sig(p));
-    return { dels, ups };
-  },
-  // يرسل كل التعديلات المعلقة للتقويم
-  async flush() {
-    const { dels, ups } = await this.pending();
-    for (const p of ups) {
-      await this.put(p);
-      p.reminder.gsig = this.sig(p);
-      await Store._put('posts', p);
-    }
-    const left = [...dels];
-    for (const id of dels) { await this.del(id); left.splice(left.indexOf(id), 1); await setMeta('gcalDel', left); }
-    return ups.length + dels.length;
-  },
-  async forget(postId) { const l = (await getMeta('gcalDel')) || []; if (!l.includes(postId)) l.push(postId); await setMeta('gcalDel', l); },
-  // بعد أي حفظ: لو فيه تصريح نرسل على طول، وإلا نخليها للمزامنة الجاية
-  _t: 0,
-  kick() {
-    clearTimeout(this._t);
-    this._t = setTimeout(async () => {
-      if (!G.linked()) return;
-      const { dels, ups } = await this.pending(); if (!dels.length && !ups.length) return;
-      if (!G.valid()) { syncBadge(true); return; }
-      try { const n = await this.flush(); if (n) toast(`${ic('calendar', 'sm')} تحدّث التقويم ✓`); syncBadge(false); }
-      catch (e) { console.warn(e); syncBadge(true); }
-    }, 400);
-  },
 };
 
 /* ---------- Google Drive (مجلد التطبيق المخفي) ---------- */
@@ -229,15 +172,13 @@ async function driveSync(say = busy) {
     }
     for (let i = 0; i < up.length; i++) await uploadBlob(up[i], p => say(`جاري رفع الملفات ${i + 1} من ${up.length} · ${Math.floor(p * 100)}%`));
 
-    say('جاري تحديث التقويم…');
-    const cal = await GCal.flush(); // قبل الفهرس عشان حالة التقويم تنتقل للجهاز الثاني
     say('جاري حفظ الفهرس…');
     await Drive.putJSON('index.json', { app: 'khaznati', v: 3, at: Date.now(), vault, tomb: await Sync.tombs(),
       topics: await Sync.records('topics'), posts: await Sync.records('posts') }, idxF?.id);
     await Sync.rebuildRem();
     await G.save({ last: Date.now() });
     syncBadge(false);
-    return { got, down: down.length, up: up.length, skipped, cal };
+    return { got, down: down.length, up: up.length, skipped };
   } finally { syncing = false; say(false); }
 }
 function syncMsg(e) {
@@ -277,10 +218,8 @@ async function adoptFromFile(file, pw) {
 const ORIGIN = location.origin;
 function googleCard() {
   const c = G.cfg, last = c.last ? new Date(c.last).toLocaleString('ar', { numberingSystem: 'latn', calendar: 'gregory', dateStyle: 'medium', timeStyle: 'short' }) : 'ما صارت';
-  return `<section class="card" id="gCard"><h3>${ic('sync', 'sm')} المزامنة مع الكمبيوتر وتقويم Google</h3>
-    ${!c.clientId ? `<p>اربط حساب Google عشان:</p>
-      <ul class="small"><li><b>التقويم:</b> الموعد ينضاف لتقويمك مباشرة، ولو غيّرت الوقت أو العنوان <b>يتحدّث لحاله</b>، ولو حذفته ينحذف.</li>
-      <li><b>المزامنة:</b> نفس الخزنة على الجوال والكمبيوتر، مشفّرة في مكان مخفي في Google Drive.</li></ul>
+  return `<section class="card" id="gCard"><h3>${ic('sync', 'sm')} المزامنة مع الكمبيوتر</h3>
+    ${!c.clientId ? `<p>اربط حساب Google عشان تكون نفس الخزنة على الجوال والكمبيوتر، مشفّرة في مكان مخفي في Google Drive.</p>
       <p class="muted small">مجاني. يحتاج إعداد مرة وحدة (حوالي 10 دقائق) لأن التطبيق خاص فيك وما له سيرفر.</p>
       <button class="btn" data-act="gGuide">${ic('list')} خطوات الإعداد</button>
       <label class="mt">Client ID<input id="gCid" dir="ltr" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off"></label>
@@ -310,11 +249,11 @@ function googleGuide() {
     <p class="muted small">الأفضل تسويها من الكمبيوتر. كل شي مجاني.</p>
     <ol class="steps">
       <li>افتح <b dir="ltr">console.cloud.google.com</b> وسجّل بحسابك، وأنشئ مشروع جديد (أي اسم، مثلاً khaznati).</li>
-      <li>من <b>APIs &amp; Services ← Library</b> فعّل: <b dir="ltr">Google Calendar API</b> و <b dir="ltr">Google Drive API</b>.</li>
+      <li>من <b>APIs &amp; Services ← Library</b> فعّل: <b dir="ltr">Google Drive API</b>.</li>
       <li>من <b dir="ltr">OAuth consent screen</b> (أو Google Auth Platform): اختر <b dir="ltr">External</b>، اكتب اسم التطبيق وإيميلك. وفي <b dir="ltr">Audience / Test users</b> أضف إيميلك أنت. ثم <b dir="ltr">Publish app</b> عشان الربط ما ينتهي كل أسبوع (بيطلع لك تحذير «غير موثّق» وقت الدخول، عادي لأنه تطبيقك أنت: اضغط Advanced ← Go to).</li>
       <li>من <b dir="ltr">Credentials ← Create credentials ← OAuth client ID</b>: النوع <b dir="ltr">Web application</b>، وفي <b dir="ltr">Authorized JavaScript origins</b> أضف:
         <div class="copyline"><code dir="ltr">${esc(ORIGIN)}</code><button type="button" class="btn sm" data-copy="${esc(ORIGIN)}">${ic('copy', 'sm')} نسخ</button></div></li>
-      <li>انسخ الـ <b dir="ltr">Client ID</b> (ينتهي بـ apps.googleusercontent.com) والصقه هنا في الإعدادات، واضغط «حفظ وربط»، ووافق على التقويم و Drive.</li>
+      <li>انسخ الـ <b dir="ltr">Client ID</b> (ينتهي بـ apps.googleusercontent.com) والصقه هنا في الإعدادات، واضغط «حفظ وربط»، ووافق على Drive.</li>
       <li>على الكمبيوتر: افتح نفس رابط التطبيق، واختر «عندي خزنة على جهاز ثاني» والصق نفس الـ Client ID.</li></ol>
     <p class="muted small">الـ Client ID مو سر، بس هو اللي يخلي Google يعرف إن هذا تطبيقك. ما فيه أي كلمة سر تنكتب هنا.</p>
     <div class="dlg-actions"><span class="grow"></span><button class="btn primary">تمام</button></div></form>`;
